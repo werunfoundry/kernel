@@ -18,6 +18,10 @@
 > section 4's provisional guard is removed; once an erasure has run, the one
 > reader holds what it held.
 
+> Completed by [0076](0076-what-reaches-a-person-is-not-one-gate.md): what
+> holds while the passage is unbuilt, and the check that pins each writer.
+
+
 Completes [0050](0050-the-sending-path-end-to-end-with-its-hand-over-stubbed.md),
 whose first defect said that a single gate would have to close the
 enrolment's bypass; and [0052](0052-an-objection-outlives-the-erasure-as-a-fingerprint.md),

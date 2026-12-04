@@ -1,5 +1,9 @@
 # 0068 — An account no company on record can match stops the enrolment until it is named
 
+> Completed by [0075](0075-a-company-with-no-key-is-not-clear.md): a candidate
+> with nothing to compare against the protected set is not clear, and only a
+> key on its own record releases it.
+
 Completes [0034](0034-an-uncovered-customer-is-acknowledged-by-a-person.md),
 whose acknowledgement names a customer, with one that names an account;
 and [0057](0057-a-newly-protected-account-is-stopped-when-a-run-looks.md),

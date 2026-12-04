@@ -21,6 +21,10 @@
 > Completed by [0076](0076-what-reaches-a-person-is-not-one-gate.md): what
 > holds while the passage is unbuilt, and the check that pins each writer.
 
+> Superseded in part by [0077](0077-an-objection-is-read-before-completion-when-a-key-is-in-hand.md):
+> section 3's sentence that a sourcing read spares a payment, for a
+> completion that already has a key to compare, and only then.
+
 
 Completes [0050](0050-the-sending-path-end-to-end-with-its-hand-over-stubbed.md),
 whose first defect said that a single gate would have to close the

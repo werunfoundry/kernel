@@ -8,6 +8,10 @@
 > `written` attests that the line was written and read back in the
 > provider's record. It does not attest the form of the message received.
 
+> Completed by [0079](0079-the-way-out-exists-twice-and-the-kernel-knows-one.md):
+> the three states describe the line the kernel writes. A header the
+> campaign sets is a second way out, and both arrivals are one event.
+
 > Built by #137: the three states on the enrolment, written once, with
 > the read-back's time and no column for the first step's; the line
 > written after the upload and checked; the closing rule held against the

@@ -4,6 +4,10 @@
 > verb is declared served only where the contract has a method for it, and
 > the declaration is checked against the adapter.
 
+> Completed by [0080](0080-a-suspension-proves-where-the-lead-sits.md): the
+> read-back a suspension records proves the lead's place, not that no
+> further message leaves.
+
 > Completed by [0056](0056-erasure-stops-the-person-before-it-forgets-them.md):
 > erasure suspends every enrolment a provider may still hold, before it
 > anonymises the row.

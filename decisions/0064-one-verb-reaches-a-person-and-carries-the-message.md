@@ -1,5 +1,9 @@
 # 0064 — One verb reaches a person, and it carries the message
 
+> Completed by [0079](0079-the-way-out-exists-twice-and-the-kernel-knows-one.md):
+> the header left open here does carry the link, the kernel does not read
+> it, and a use of it arrives as the same event as the line.
+
 > Built by #128, in part: the steps verb of section 5, its reading held
 > against the templates.
 

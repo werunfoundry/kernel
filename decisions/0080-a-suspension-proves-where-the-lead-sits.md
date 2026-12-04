@@ -1,5 +1,9 @@
 # 0080 — A suspension proves where the lead sits
 
+> Completed by [0081](0081-a-suspension-that-can-still-send-is-not-a-proof.md):
+> the withdrawal reads the subsequence's status and its steps, and refuses
+> the proof when that destination can send.
+
 Completes [0051](0051-a-sequencer-says-what-it-cannot-do-and-proves-what-it-did.md).
 The read-back is what a suspension records. What this read-back shows is
 the lead's place.

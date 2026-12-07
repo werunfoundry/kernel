@@ -60,7 +60,10 @@ A failure rolls the command back.
 trap while a migration needed a session the pooler does not keep. The
 lock this decision takes does not need one. A session lock would make the
 fallback a trap again; this one does not. drizzle-kit keeps reading
-`DIRECT_URL` only. That tool is not this command.
+`DIRECT_URL` only. That tool is not this command. 0058 names both
+variables and leaves each command to read them. Keeping the fallback
+does not complete, supersede or reverse it, and 0058 carries no pointer
+from here.
 
 ## Rules out
 
@@ -69,6 +72,12 @@ fallback a trap again; this one does not. drizzle-kit keeps reading
   transaction. Its `COMMIT` would end that transaction.
 - Removing the fallback to `DATABASE_URL` on the strength of this race.
   The race is the same on the direct endpoint.
+
+## What this does not reach
+
+A statement that will not run inside a transaction. One commit after
+every layer forbids it. `CREATE INDEX CONCURRENTLY` is the one. No
+migration needs it today. It is the one a large table will want.
 
 ## Would reverse it
 

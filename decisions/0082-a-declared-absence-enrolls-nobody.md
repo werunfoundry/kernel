@@ -43,8 +43,9 @@ says the header reaches every recipient.
 
 **The three paths enroll nobody.** They are the declaration, and a
 declaration is not revoked by a setting on the campaign. The refusal is
-made where a malformed line is already refused, before a run is opened.
-Nobody is enrolled.
+the command refusing to start, the same one a malformed line already
+gets: thrown before a run is opened, so nobody is enrolled and no row is
+written.
 
 **The field is read, and the reading is a record, not a permission.**
 `insert_unsubscribe_header` is taken from the campaign response the steps

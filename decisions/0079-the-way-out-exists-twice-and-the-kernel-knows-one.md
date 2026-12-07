@@ -1,5 +1,9 @@
 # 0079 — The way out exists twice, and the kernel knows one
 
+> Completed by [0082](0082-a-declared-absence-enrolls-nobody.md):
+> the kernel reads `insert_unsubscribe_header` from the campaign response
+> it already holds, and records it. The field is not a permission to enroll.
+
 Completes [0067](0067-the-way-out-is-recorded-on-the-enrolment-after-the-body.md)
 and [0064](0064-one-verb-reaches-a-person-and-carries-the-message.md).
 The states of 0067 describe the line the kernel writes. 0064 left the

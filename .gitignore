@@ -34,6 +34,9 @@ out/
 .DS_Store
 .idea/
 .vscode/
+# An editor workspace names the folders open beside this one. It does not
+# belong in the public tree; it was taken out once and came back untracked.
+kernel.code-workspace
 coverage/
 *.log
 

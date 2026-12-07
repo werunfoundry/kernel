@@ -32,12 +32,16 @@ directory the place domain logic returns to the instance, and the sentence
 is a file under `api/`.** That is the file the host loads. The wiring stays
 in `scripts/`, which the check already allows.
 
-**The entry composes and routes. It does not decide.** It may import two
-things: the wiring module under `scripts/`, and the surface the engine
-packages export for a caller — `boot`, `connect`, and the rest of what a
-package publishes, except a domain's `runtime/`. A domain publishes that
-`runtime/`, and publication is not permission to call it from the entry.
-Importing it is the entry deciding.
+**The entry composes and routes. It does not decide.** It may import the
+wiring module under `scripts/`, and the surface the engine packages
+export for a caller. A domain publishes its `runtime/`, and publication
+is not permission to call it from the entry. Importing it is the entry
+deciding.
+
+**What it calls is `@werunfoundry/api`.** It mounts `createApi`, that
+package's published export, after `boot` and `connect` from
+`@werunfoundry/core`. The package is what reaches a domain's `runtime/`.
+The entry does not, and it does not invent a second way to.
 
 **`api/` does not become a second place for an adapter or a schema.** The
 refusals an adapter already gets for importing a schema or declaring one

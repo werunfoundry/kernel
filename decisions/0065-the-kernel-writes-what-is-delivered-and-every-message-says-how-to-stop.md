@@ -1,5 +1,10 @@
 # 0065 — The kernel writes what is delivered, and every message says how to stop
 
+> Completed by [0082](0082-a-declared-absence-enrolls-nobody.md):
+> the three paths that declare no line enroll nobody. The header is read
+> and recorded, and it is not a permission to enroll. The title's second
+> clause does not become the rule.
+
 > Superseded in part by [0066](0066-link-tracking-is-read-when-on-and-is-still-not-a-refusal.md):
 > section 4's "all closed", and its statement that tracking rewrites a
 > body's URLs, are withdrawn; link tracking is still not a refusal, because

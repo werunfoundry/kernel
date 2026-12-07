@@ -41,9 +41,14 @@ them.
 
 **The run writes the names, and that is where the record lives.** One row
 in `core.untyped` when the set of names differs from the set last
-recorded, and no row when it does not: `run_id` of the run that saw the
-new set, and `names`, the keys only. A response that carries the same
-names writes nothing. Core stores the names and does not interpret them.
+recorded for this call, and no row when it does not. The call is the
+adapter and the entry it was called at. Two calls do not share a last
+set: different sets would otherwise write each other in turn, without
+end. The row holds `run_id`, that adapter, that entry, and `names`.
+`run_id` and `names` do not say which response carried them, and a name
+such as `status` means nothing apart from the call that returned it. A
+response that carries the same names for the same call writes nothing.
+Core stores the names and does not interpret them.
 The row holds no value, no subject, and no address. The adapter does not
 write it: an adapter that reaches into the database is a domain, not an
 adapter. It is not a `core.event`. An event's kind is a domain's, and its

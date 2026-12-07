@@ -4,6 +4,10 @@
 > acknowledgement may name an account the enrolment cannot match, one by
 > one.
 
+> Completed by [0074](0074-an-acknowledgement-run-records-whether-it-wrote.md):
+> the run records whether it wrote, and a second acknowledgement does not
+> replace the note.
+
 Completes [0033](0033-protection-matches-the-company-id-and-is-not-an-identity.md),
 which left an account with no key stopping every run.
 

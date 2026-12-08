@@ -6,6 +6,9 @@
 >
 > Completed by [0050](0050-the-sending-path-end-to-end-with-its-hand-over-stubbed.md):
 > the sending path reads a list.
+>
+> Completed by [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md):
+> a surface that is not a terminal keeps the two moments, each at its time.
 
 Completes [0036](0036-a-state-is-declared-and-kept.md),
 [0037](0037-a-list-is-frozen-and-is-not-a-permission.md) and

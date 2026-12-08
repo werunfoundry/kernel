@@ -54,9 +54,10 @@ asks the person to produce a key they were not shown, which none of these
 commands does.
 
 **The exchange is the unit.** It is established when the act opens, as
-0087 says. The second giving arrives in that same exchange. It is not a
-later request. A stored body that carries the key and arrives outside the
-exchange is not the second moment, even when the key matches.
+0087 says. The second giving may be a later request. It cannot arrive
+outside the exchange that opened the act. A stored body that carries the
+key and arrives outside that exchange is not the second moment, even when
+the key matches.
 
 **A token that could say who acts is the reversal 0087 already names.**
 Its use is doctrine 5 rewritten so that who is logged in is asked, and

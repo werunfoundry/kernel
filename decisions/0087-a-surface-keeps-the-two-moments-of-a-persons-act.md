@@ -1,5 +1,10 @@
 # 0087 — A surface keeps the two moments of a person's act
 
+> Superseded in part by [0088](0088-the-retype-reproduces-the-shown-key-in-the-same-exchange.md):
+> the retype reproduces the key just shown, the second giving stays in the
+> exchange that opened the act, and a token that could say who acts is the
+> reversal of doctrine 5.
+
 Completes [0047](0047-a-persons-acts-are-commands-at-a-terminal.md).
 The terminal and the retype are two moments. Another surface may carry
 the act only by establishing both, each at its moment.

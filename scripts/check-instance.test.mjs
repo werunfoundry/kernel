@@ -9,7 +9,7 @@
 
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,11 @@ const made = [];
 function instance(files) {
   const dir = mkdtempSync(join(tmpdir(), "instance-"));
   made.push(dir);
-  for (const [path, body] of Object.entries(files)) writeFileSync(join(dir, path), body);
+  for (const [path, body] of Object.entries(files)) {
+    const full = join(dir, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, body);
+  }
   execFileSync("git", ["init", "-q"], { cwd: dir });
   return dir;
 }
@@ -70,5 +74,83 @@ describe("decision 0025 — the engine is consumed as published, never as a fold
 
   it("leaves other packages' specs alone: the rule is about the engine", () => {
     accepts(instance({ "package.json": pkg({ dependencies: { "some-local-tool": "file:../tool" } }) }));
+  });
+});
+
+describe("the composition root's wiring (decision 0084)", () => {
+  const kernel = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const PASS = `import { compose as composeRoot } from "@werunfoundry/core/runtime/compose";
+export const importModule = (specifier) => import(specifier);
+export function compose(options) {
+  return composeRoot({ root: options.root, env: options.env, manifest: options.manifest, importModule });
+}
+`;
+
+  function without(marker) {
+    const source = readFileSync(CHECK, "utf8");
+    const start = `/* guard:${marker} */`;
+    const end = `/* /guard:${marker} */`;
+    const from = source.indexOf(start);
+    const to = source.indexOf(end);
+    assert.ok(from !== -1 && to > from, `guard ${marker} is marked in the check`);
+    const stripped = source.slice(0, from) + source.slice(to + end.length);
+    const dir = mkdtempSync(join(tmpdir(), "check-stripped-"));
+    made.push(dir);
+    const file = join(dir, "check.mjs");
+    writeFileSync(file, stripped);
+    return file;
+  }
+  function acceptsWithout(marker, dir) {
+    const r = spawnSync(process.execPath, [without(marker)], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, `expected the fixture to pass once the guard is gone:\n${r.stdout}${r.stderr}`);
+  }
+  const refusesWiring = (dir, needle) => {
+    const { code, out } = run(dir);
+    assert.equal(code, 1, `expected a refusal:\n${out}`);
+    assert.match(out, new RegExp(needle), out);
+  };
+
+  it("accepts the wiring the engine ships, and a comment that names a forbidden import", () => {
+    accepts(instance({ "scripts/compose.ts": readFileSync(join(kernel, "template/scripts/compose.ts"), "utf8") }));
+    accepts(instance({ "scripts/compose.ts": `// import { enrol } from "@werunfoundry/acquisition/runtime/enrol";\n${PASS}` }));
+  });
+
+  it("refuses code outside adapters/ and scripts/, and the same file passes once that guard is gone", () => {
+    const dir = instance({ "lib/compose.ts": "export const x = 1;\n" });
+    refusesWiring(dir, "lib/compose\\.ts\\n.*an instance holds adapters, not code");
+    acceptsWithout("code-lives-in-adapters-or-scripts", dir);
+  });
+
+  it("refuses a domain runtime and a schema, and each passes once that guard is gone", () => {
+    const runtime = instance({ "scripts/compose.ts": `import { enrol } from "@werunfoundry/acquisition/runtime/enrol";\n${PASS}` });
+    refusesWiring(runtime, "imports @werunfoundry/acquisition/runtime/enrol");
+    acceptsWithout("wiring-passes-the-importer", runtime);
+    const schema = instance({ "scripts/compose.ts": `import { t } from "@werunfoundry/acquisition/db/schema";\n${PASS}` });
+    refusesWiring(schema, "imports @werunfoundry/acquisition/db/schema");
+    acceptsWithout("wiring-passes-the-importer", schema);
+  });
+
+  it("refuses the wiring passing importModule any number of times but once", () => {
+    const none = instance({ "scripts/compose.ts": 'import { compose as composeRoot } from "@werunfoundry/core/runtime/compose";\nexport const unused = composeRoot;\n' });
+    refusesWiring(none, "passes importModule 0 times");
+    acceptsWithout("wiring-passes-the-importer", none);
+    const twice = instance({
+      "scripts/compose.ts": `${PASS}export const again = (options) => composeRoot({ root: options.root, env: options.env, manifest: options.manifest, importModule });\n`,
+    });
+    refusesWiring(twice, "passes importModule 2 times");
+    acceptsWithout("wiring-passes-the-importer", twice);
+  });
+
+  it("refuses the instance passing importModule to boot, and the same file passes once that guard is gone", () => {
+    const dir = instance({
+      "scripts/compose.ts": `import { compose as composeRoot } from "@werunfoundry/core/runtime/compose";
+export const importModule = (specifier) => import(specifier);
+export function compose(options) {
+  return boot({ root: options.root, env: options.env, manifest: options.manifest, importModule });
+}
+`,
+    });
+    refusesWiring(dir, "passes importModule to boot");
+    acceptsWithout("instance-does-not-pass-importModule-to-boot", dir);
   });
 });

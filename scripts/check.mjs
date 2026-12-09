@@ -680,6 +680,45 @@ if (allFiles.includes(VARIANT_READING_HOME) && variantReadings.length !== 1) {
   fail(6, VARIANT_READING_HOME, variantReadings[1] ?? 0, `puts a variant in a metric query ${variantReadings.length} times: once, in one place (decision 0072)`);
 }
 
+/* guard:compose-passes-importModule */
+/**
+ * The composition root is the one place that passes the importer to `boot`.
+ * Commands call `boot` without one, and the resolver loads each module
+ * itself. A host has no terminal, so the instance's wiring passes the
+ * importer into `core/runtime/compose.ts`, and this file passes it on
+ * (decisions 0007, 0084).
+ *
+ * Outside a test, the call is in `COMPOSE_HOME` and nowhere else, and there
+ * exactly once. A call whose object closes before `importModule`, or one
+ * made through another name, is not seen: a tripwire on text, as 0055 says
+ * of its own checks.
+ */
+const COMPOSE_HOME = "core/runtime/compose.ts";
+const BOOT_WITH_IMPORTER = /boot\s*\(\s*\{[^}]*\bimportModule\b/g;
+
+const composePasses = [];
+for (const file of allFiles) {
+  if (!ENGINE_CODE.test(file) || IS_TEST.test(file)) continue;
+  let body;
+  try {
+    body = readFileSync(file, "utf8");
+  } catch {
+    continue;
+  }
+  const lines = body.split("\n");
+  const prose = (index) => /^\s*(\*|\/\/)/.test(lines[lineAt(body, index) - 1] ?? "");
+  for (const match of body.matchAll(BOOT_WITH_IMPORTER)) {
+    if (prose(match.index)) continue;
+    const line = lineAt(body, match.index);
+    if (file === COMPOSE_HOME) composePasses.push(line);
+    else fail(6, file, line, `passes importModule to boot: only ${COMPOSE_HOME} does, once, so a bare specifier is imported from the instance (decisions 0007, 0084)`);
+  }
+}
+if (allFiles.includes(COMPOSE_HOME) && composePasses.length !== 1) {
+  fail(6, COMPOSE_HOME, composePasses[1] ?? composePasses[0] ?? 0, `passes importModule to boot ${composePasses.length} times: once, in one place (decisions 0007, 0084)`);
+}
+/* /guard:compose-passes-importModule */
+
 /* -- Rule 6: a decision's cross-references hold (decision 0059) ---------- */
 
 /**

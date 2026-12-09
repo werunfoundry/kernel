@@ -12,7 +12,8 @@ that is the signal it belongs in a domain.
 ```
 manifest.yaml       what this instance is, and what satisfies each contract
 .env.example        the names of every credential — never a value
-adapters/           the one place code lives here
+adapters/           the adapters this instance binds
+scripts/            the wiring, which passes the importer on (decision 0084)
 truths/             the claims you stand behind, machine half and prose half
 context/            prose the engine may cite and will never parse
 ```
@@ -121,7 +122,7 @@ needs:
 ## The two checks
 
 `pnpm check` guards the shape of this repository: no secret, no code outside
-`adapters/`, no adapter that reaches into the database or reads the
+`adapters/` and `scripts/`, no adapter that reaches into the database or reads the
 environment behind the manifest's back. It ships from the engine, so it
 improves when you bump the engine.
 

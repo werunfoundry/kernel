@@ -1,5 +1,10 @@
 # 0084 — A hosted entry is a file at the instance root
 
+> Built by #172, in part: the wiring `scripts/compose.ts`, whose imports the
+> check reads — the composition root, and not a domain's `runtime/` or a
+> schema. The hosted entry under `api/` is not built. The allowed paths are
+> unchanged, and the check still does not read what any other file imports.
+
 rests on [0025](0025-an-instance-consumes-what-is-published.md).
 The engine arrives as a package. What gets deployed is the instance, so the
 file a host loads has to be a file of that project.

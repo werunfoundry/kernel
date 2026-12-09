@@ -16,7 +16,7 @@
 
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -789,6 +789,50 @@ describe("--message", () => {
   it("accepts an ordinary message", () => {
     const dir = message("fix: parse every JSON in the checks\n\nNothing local caught it.\n");
     assert.equal(run(dir, ["--message", "MSG"]).code, 0);
+  });
+});
+
+describe("rule 6 — one place passes importModule to boot (decisions 0007, 0084)", () => {
+  const ONE =
+    "export function compose(options) {\n  return boot({ root: options.root, env: options.env, manifest: options.manifest, importModule: options.importModule });\n}\n";
+  const home = (body) => ({ "core/runtime/compose.ts": body });
+
+  function without(marker) {
+    const source = readFileSync(CHECK, "utf8");
+    const start = `/* guard:${marker} */`;
+    const end = `/* /guard:${marker} */`;
+    const from = source.indexOf(start);
+    const to = source.indexOf(end);
+    assert.ok(from !== -1 && to > from, `guard ${marker} is marked in the check`);
+    const stripped = source.slice(0, from) + source.slice(to + end.length);
+    const dir = mkdtempSync(join(tmpdir(), "check-stripped-"));
+    made.push(dir);
+    const file = join(dir, "check.mjs");
+    writeFileSync(file, stripped);
+    return file;
+  }
+  function acceptsWithout(marker, dir) {
+    const r = spawnSync(process.execPath, [without(marker)], { cwd: dir, encoding: "utf8" });
+    assert.equal(r.status, 0, `expected the fixture to pass once the guard is gone:\n${r.stdout}${r.stderr}`);
+  }
+
+  it("allows the one call in its home, and the same call in a comment", () => {
+    accepts(repo(home(`// boot({ root: ".", env: process.env, importModule: load })\n${ONE}`)));
+  });
+
+  it("refuses a second caller, and the same fixture passes once that guard is gone", () => {
+    const dir = repo({ ...home(ONE), "domains/alpha/runtime/wire.ts": "export const go = (load) => boot({ root: \".\", env: process.env, importModule: load });\n" });
+    refuses(dir, 6, "domains/alpha/runtime/wire\\.ts:1.*\\n.*passes importModule to boot");
+    acceptsWithout("compose-passes-importModule", dir);
+  });
+
+  it("refuses a second call in the home itself, and a home that no longer calls it", () => {
+    const twice = repo(home(`${ONE}export const again = (load) => boot({ root: ".", env: process.env, importModule: load });\n`));
+    refuses(twice, 6, "passes importModule to boot 2 times");
+    acceptsWithout("compose-passes-importModule", twice);
+    const none = repo(home("export const nothing = 1;\n"));
+    refuses(none, 6, "passes importModule to boot 0 times");
+    acceptsWithout("compose-passes-importModule", none);
   });
 });
 

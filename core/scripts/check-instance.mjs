@@ -77,9 +77,11 @@ for (const file of tracked) {
     continue;
   }
 
+  /* guard:code-lives-in-adapters-or-scripts */
   if (CODE.test(file) && !ALLOWED_CODE.test(file)) {
     fail(file, 0, "an instance holds adapters, not code — this belongs in adapters/, or in the engine");
   }
+  /* /guard:code-lives-in-adapters-or-scripts */
 
   if (!TEXT.test(file)) continue;
 
@@ -111,6 +113,76 @@ for (const file of tracked) {
     }
   });
 }
+
+/* guard:wiring-passes-the-importer */
+/**
+ * `scripts/compose.ts` is the instance's wiring (decision 0084). It passes
+ * the importer to the composition root, once, and it imports that root
+ * rather than a domain's runtime or a schema. The hosted entry is not this
+ * file, and this check does not admit one.
+ *
+ * A call whose object closes before `importModule`, or an import whose
+ * specifier is not a literal, is not seen: a tripwire on text.
+ */
+const WIRING = "scripts/compose.ts";
+const WIRING_IMPORT = "@werunfoundry/core/runtime/compose";
+const WIRING_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(["'])([^"']+)\1/gm;
+const WIRING_PASSES = /\b[A-Za-z_$][\w$]*\s*\(\s*\{[^}]*\bimportModule\b/g;
+
+function wiringProse(body, index) {
+  const line = body.slice(0, index).split("\n").pop() ?? "";
+  return /^\s*(\*|\/\/|#)/.test(line);
+}
+function wiringLine(body, index) {
+  return body.slice(0, index).split("\n").length;
+}
+
+if (tracked.includes(WIRING)) {
+  let body = "";
+  try {
+    body = readFileSync(WIRING, "utf8");
+  } catch {
+    body = "";
+  }
+  for (const match of body.matchAll(WIRING_SPECIFIER)) {
+    if (wiringProse(body, match.index)) continue;
+    const specifier = match[2];
+    if (specifier.startsWith("@werunfoundry/") && specifier !== WIRING_IMPORT) {
+      fail(WIRING, wiringLine(body, match.index), `imports ${specifier}: the wiring imports the composition root, not a domain's runtime or a schema (decision 0084)`);
+    }
+  }
+  const passes = [];
+  for (const match of body.matchAll(WIRING_PASSES)) {
+    if (wiringProse(body, match.index)) continue;
+    passes.push(wiringLine(body, match.index));
+  }
+  if (passes.length !== 1) {
+    fail(WIRING, passes[1] ?? passes[0] ?? 0, `passes importModule ${passes.length} times: once, to the composition root (decision 0084)`);
+  }
+}
+/* /guard:wiring-passes-the-importer */
+
+/* guard:instance-does-not-pass-importModule-to-boot */
+/**
+ * Passing the importer to `boot` is the engine's composition root. The
+ * instance passes it to that root. A call through another name is not seen.
+ */
+const BOOT_WITH_IMPORTER = /boot\s*\(\s*\{[^}]*\bimportModule\b/g;
+for (const file of tracked) {
+  if (!CODE.test(file)) continue;
+  let body;
+  try {
+    body = readFileSync(file, "utf8");
+  } catch {
+    continue;
+  }
+  for (const match of body.matchAll(BOOT_WITH_IMPORTER)) {
+    const line = body.slice(0, match.index).split("\n").pop() ?? "";
+    if (/^\s*(\*|\/\/|#)/.test(line)) continue;
+    fail(file, body.slice(0, match.index).split("\n").length, "passes importModule to boot: the instance passes it to the composition root, which is the one place that passes it on (decision 0084)");
+  }
+}
+/* /guard:instance-does-not-pass-importModule-to-boot */
 
 /* -- Decision 0025: the engine is consumed as published, never as a folder */
 

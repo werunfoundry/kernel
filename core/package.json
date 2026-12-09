@@ -19,6 +19,7 @@
     "./contracts": "./contracts/index.ts",
     "./contracts/types": "./contracts/types.ts",
     "./runtime/boot": "./runtime/boot.ts",
+    "./runtime/compose": "./runtime/compose.ts",
     "./runtime/resolve": "./runtime/resolve.ts",
     "./runtime/run": "./runtime/run.ts",
     "./runtime/experiment": "./runtime/experiment.ts",
@@ -70,6 +71,10 @@
       "./runtime/boot": {
         "types": "./dist/runtime/boot.d.ts",
         "default": "./dist/runtime/boot.js"
+      },
+      "./runtime/compose": {
+        "types": "./dist/runtime/compose.d.ts",
+        "default": "./dist/runtime/compose.js"
       },
       "./runtime/resolve": {
         "types": "./dist/runtime/resolve.d.ts",

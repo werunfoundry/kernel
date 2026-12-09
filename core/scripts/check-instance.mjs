@@ -16,6 +16,7 @@
 
 import { execSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 
 const failures = [];
 const fail = (file, line, msg) => failures.push({ file, line, msg });
@@ -60,7 +61,9 @@ const SECRETS = [
 const CODE = /\.(ts|tsx|js|mjs|cjs)$/;
 const IN_ADAPTERS = /^adapters\//;
 /** Entry points an instance is allowed to have, beyond its adapters. */
-const ALLOWED_CODE = /^(adapters\/|scripts\/|drizzle\.config\.ts$)/;
+const ALLOWED_CODE = /^(adapters\/|scripts\/|api\/|drizzle\.config\.ts$)/;
+/** A hosted entry (decision 0084). The host loads it; it is not an adapter. */
+const HOSTED_ENTRY = /^api\/.*\.(?:ts|tsx|js|mjs|cjs)$/;
 
 /** An adapter that reaches into the database is a domain in the wrong repo. */
 const TOUCHES_DB = [
@@ -183,6 +186,71 @@ for (const file of tracked) {
   }
 }
 /* /guard:instance-does-not-pass-importModule-to-boot */
+
+/* guard:hosted-entry-does-not-decide */
+/**
+ * The file the host loads composes and routes (decision 0084, *The entry
+ * composes and routes*): "It may import the wiring module under `scripts/`,
+ * and the surface the engine packages export for a caller." *What it calls
+ * is `@werunfoundry/api`*: "It mounts `createApi`, that package's published
+ * export, after `boot` and `connect` from `@werunfoundry/core`. The package
+ * is what reaches a domain's `runtime/`. The entry does not, and it does
+ * not invent a second way to." *`api/` does not become a second place for
+ * an adapter or a schema.*
+ *
+ * Permitted, and nothing else: the wiring, a relative specifier that stays
+ * under `scripts/`; that caller surface — `@werunfoundry/api`,
+ * `@werunfoundry/api/openapi.json`, and `boot`, `connect` and `compose`
+ * from `@werunfoundry/core`; a `node:` module. Anything else is refused.
+ * A domain package's own entry is not the caller surface:
+ * `@werunfoundry/relations` and `@werunfoundry/acquisition` re-export
+ * `db/schema` from their `index.ts`, so the bare import brings a schema in.
+ * A specifier that is not a literal is not seen.
+ */
+const ENTRY_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(["'])([^"']+)\1/gm;
+const ENTRY_SURFACE = new Set([
+  "@werunfoundry/api",
+  "@werunfoundry/api/openapi.json",
+  "@werunfoundry/core/runtime/boot",
+  "@werunfoundry/core/runtime/connect",
+  "@werunfoundry/core/runtime/compose",
+]);
+
+function entryProse(body, index) {
+  const line = body.slice(0, index).split("\n").pop() ?? "";
+  return /^\s*(\*|\/\/|#)/.test(line);
+}
+/** A relative specifier that stays under `scripts/`, the wiring and nothing beside it. */
+function entryWiring(file, specifier) {
+  if (!specifier.startsWith(".")) return false;
+  const resolved = posix.normalize(posix.join(posix.dirname(file), specifier));
+  return resolved === "scripts" || resolved.startsWith("scripts/");
+}
+function entryMayImport(file, specifier) {
+  return specifier === "node:" || specifier.startsWith("node:") || ENTRY_SURFACE.has(specifier) || entryWiring(file, specifier);
+}
+
+for (const file of tracked) {
+  if (!HOSTED_ENTRY.test(file)) continue;
+  let body = "";
+  try {
+    body = readFileSync(file, "utf8");
+  } catch {
+    continue;
+  }
+  const lines = body.split("\n");
+  lines.forEach((text, i) => {
+    if (/^\s*(\*|\/\/|#)/.test(text)) return;
+    if (/\bpgSchema\s*\(/.test(text)) fail(file, i + 1, "declares a schema; an instance never adds tables");
+  });
+  for (const match of body.matchAll(ENTRY_SPECIFIER)) {
+    if (entryProse(body, match.index)) continue;
+    const specifier = match[2];
+    if (entryMayImport(file, specifier)) continue;
+    fail(file, body.slice(0, match.index).split("\n").length, `imports ${specifier}: the hosted entry may import the wiring under scripts/, the caller surface (@werunfoundry/api, and boot, connect and compose from @werunfoundry/core), or a node: module (decision 0084)`);
+  }
+}
+/* /guard:hosted-entry-does-not-decide */
 
 /* -- Decision 0025: the engine is consumed as published, never as a folder */
 

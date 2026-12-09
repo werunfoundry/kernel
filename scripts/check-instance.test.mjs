@@ -178,6 +178,11 @@ export function compose(options) {
     });
     refusesWiring(relations, "imports @werunfoundry/relations");
     acceptsWithout("hosted-entry-does-not-decide", relations);
+    const core = instance({
+      "api/stop-protected.ts": 'import * as core from "@werunfoundry/core";\nexport const entry = core;\n',
+    });
+    refusesWiring(core, "imports @werunfoundry/core");
+    acceptsWithout("hosted-entry-does-not-decide", core);
     const elsewhere = instance({
       "api/stop-protected.ts": 'import { x } from "../adapters/sandbox.ts";\nexport const entry = x;\n',
     });

@@ -261,8 +261,9 @@ whatever writes it, reads it, or connects it to the rest.
 **Processes**
 - *There:* `run.process_key`, written as free text — `instance.verify`,
   `acquisition.enrol.<sequence>`; `run.trigger`, an enum (`webhook`, `cron`, `cli`,
-  `manual`) of which only `cli` is written: each command passes it to its
-  verb (0048). Runs recorded before 0048 by an erasure or a person's
+  `manual`). A command passes `cli` when a person runs it (0048).
+  `kernel-stop-protected --scheduled` passes `cron`, with `actorType: system`.
+  `webhook` has no writer. Runs recorded before 0048 by an erasure or a person's
   declaration, list or decision read `manual`, which stays in the enum.
 - *Not there at all:* a process. `core.run`'s comment says a process key
   matches "a process declared in the manifest", and the manifest has no such

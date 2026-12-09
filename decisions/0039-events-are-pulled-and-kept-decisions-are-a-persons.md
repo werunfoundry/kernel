@@ -14,6 +14,10 @@
 > an inbound touch is written only for a reply, a meeting booked or a
 > signup that its source says the person did themselves.
 
+> Completed by [0089](0089-a-command-without-a-hand-is-the-instance-running-it.md):
+> the pull, when it is not a hand, is the same call. The kernel still has
+> no schedule.
+
 Completes [0017](0017-inbound-is-pulled.md), which fixed the contract and
 left the loop and its cursor to a decision of their own.
 

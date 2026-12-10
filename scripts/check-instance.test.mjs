@@ -141,6 +141,60 @@ export function compose(options) {
     acceptsWithout("wiring-passes-the-importer", twice);
   });
 
+  it("accepts a hosted entry that imports only the wiring, the caller surface, or a node: module", () => {
+    accepts(instance({
+      "scripts/compose.ts": PASS,
+      "api/stop-protected.ts": [
+        'import { compose } from "../scripts/compose.ts";',
+        'import { spawn } from "node:child_process";',
+        'import { boot } from "@werunfoundry/core/runtime/boot";',
+        'import { connect } from "@werunfoundry/core/runtime/connect";',
+        'import { createApi } from "@werunfoundry/api";',
+        '// import { schema } from "@werunfoundry/acquisition";',
+        "export const entry = compose ?? spawn ?? boot ?? connect ?? createApi;",
+        "",
+      ].join("\n"),
+    }));
+  });
+
+  it("refuses a hosted entry that imports a domain runtime, a schema, or a domain package, and each passes once that guard is gone", () => {
+    const runtime = instance({
+      "api/stop-protected.ts": 'import { stopProtectedRun } from "@werunfoundry/acquisition/runtime/protected";\nexport const entry = stopProtectedRun;\n',
+    });
+    refusesWiring(runtime, "imports @werunfoundry/acquisition/runtime/protected");
+    acceptsWithout("hosted-entry-does-not-decide", runtime);
+    const schema = instance({
+      "api/stop-protected.ts": 'import { t } from "@werunfoundry/acquisition/db/schema";\nexport const entry = t;\n',
+    });
+    refusesWiring(schema, "imports @werunfoundry/acquisition/db/schema");
+    acceptsWithout("hosted-entry-does-not-decide", schema);
+    const bare = instance({
+      "api/stop-protected.ts": 'import * as acquisition from "@werunfoundry/acquisition";\nexport const entry = acquisition;\n',
+    });
+    refusesWiring(bare, "imports @werunfoundry/acquisition");
+    acceptsWithout("hosted-entry-does-not-decide", bare);
+    const relations = instance({
+      "api/stop-protected.ts": 'import * as relations from "@werunfoundry/relations";\nexport const entry = relations;\n',
+    });
+    refusesWiring(relations, "imports @werunfoundry/relations");
+    acceptsWithout("hosted-entry-does-not-decide", relations);
+    const core = instance({
+      "api/stop-protected.ts": 'import * as core from "@werunfoundry/core";\nexport const entry = core;\n',
+    });
+    refusesWiring(core, "imports @werunfoundry/core");
+    acceptsWithout("hosted-entry-does-not-decide", core);
+    const elsewhere = instance({
+      "api/stop-protected.ts": 'import { x } from "../adapters/sandbox.ts";\nexport const entry = x;\n',
+    });
+    refusesWiring(elsewhere, "imports \\.\\./adapters/sandbox\\.ts");
+    acceptsWithout("hosted-entry-does-not-decide", elsewhere);
+    const declared = instance({
+      "api/stop-protected.ts": 'import { pgSchema } from "drizzle-orm/pg-core";\nexport const s = pgSchema("api");\n',
+    });
+    refusesWiring(declared, "declares a schema");
+    acceptsWithout("hosted-entry-does-not-decide", declared);
+  });
+
   it("refuses the instance passing importModule to boot, and the same file passes once that guard is gone", () => {
     const dir = instance({
       "scripts/compose.ts": `import { compose as composeRoot } from "@werunfoundry/core/runtime/compose";

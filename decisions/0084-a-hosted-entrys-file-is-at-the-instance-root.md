@@ -5,6 +5,14 @@
 > schema. The hosted entry under `api/` is not built. The allowed paths are
 > unchanged, and the check still does not read what any other file imports.
 
+> Built by #173: the check reads a file under `api/`. Permitted, and nothing
+> else: the wiring under `scripts/`; `@werunfoundry/api` and
+> `@werunfoundry/api/openapi.json`; `boot`, `connect` and `compose` from
+> `@werunfoundry/core`; a `node:` module. A domain package's own entry is
+> refused — `@werunfoundry/relations`, `@werunfoundry/acquisition` and
+> `@werunfoundry/core` re-export `db/schema` from `index.ts`. Declaring a
+> schema with `pgSchema(` is the same guard.
+
 rests on [0025](0025-an-instance-consumes-what-is-published.md).
 The engine arrives as a package. What gets deployed is the instance, so the
 file a host loads has to be a file of that project.

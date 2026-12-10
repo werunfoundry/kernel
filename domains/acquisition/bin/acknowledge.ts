@@ -17,9 +17,10 @@
  * acknowledges all of them, or any still to come.
  *
  * For a person, at a terminal: it refuses to write without one, and asks for
- * the customer's id to be typed again before it does. Each acknowledgement
- * and each withdrawal is its own recorded run, with the person as its actor.
- * No run calls this, and no flag lets one.
+ * the id to be typed again before it does. The question names the kind —
+ * customer or account — and the comparison is the id alone (0034, 0068).
+ * Each acknowledgement and each withdrawal is its own recorded run, with
+ * the person as its actor. No run calls this, and no flag lets one.
  */
 
 import { existsSync } from "node:fs";
@@ -35,10 +36,13 @@ const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
 const value = (name: string) => args.flatMap((a, i) => (a === `--${name}` && args[i + 1] ? [args[i + 1]!] : []))[0];
 
-async function confirm(id: string, what: string): Promise<boolean> {
+async function confirm(subject: string, id: string, what: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const typed = await rl.question(`${what} ${id}. Type its id again to confirm: `);
+    // The sentence names the kind so the person sees which acknowledgement
+    // this is. What they type again is the id: 0034 asks for that, and
+    // nothing here looks up a person the id might be confused with.
+    const typed = await rl.question(`${what} ${subject}. Type its id again to confirm: `);
     return typed.trim() === id;
   } finally {
     rl.close();
@@ -94,7 +98,7 @@ async function main(): Promise<number> {
       return 0;
     }
     const subject = `${customerId ? "customer" : "account"} ${id}`;
-    if (!(await confirm(subject, withdrawing ? "Withdraw the acknowledgement of" : `Acknowledge as ${what}`))) {
+    if (!(await confirm(subject, id, withdrawing ? "Withdraw the acknowledgement of" : `Acknowledge as ${what}`))) {
       console.log("acknowledge: the id typed does not match. Nothing was written.");
       return 1;
     }

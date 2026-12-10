@@ -19,6 +19,10 @@
 > stop names each account known by the target list's own identifier alone,
 > which it cannot reach.
 
+> Completed by [0089](0089-a-command-without-a-hand-is-the-instance-running-it.md):
+> when the command is not a hand, the instance runs it, and the command
+> records `cron` and `system`. The calendar stays outside the repository.
+
 Completes [0004](0004-protection-is-its-own-route.md), whose promise that
 a newly protected account is withdrawn from running sequences nothing
 keeps; and [0051](0051-a-sequencer-says-what-it-cannot-do-and-proves-what-it-did.md),

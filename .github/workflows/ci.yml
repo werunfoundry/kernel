@@ -145,3 +145,8 @@ jobs:
           node scripts/publish.mjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Final gate: every package must resolve at this commit's version. A
+      # mid-run failure used to leave main on a partial set (core alone at
+      # da505b2) that an instance could pin with nothing refusing it.
+      - name: the five resolve at this version
+        run: node scripts/publish.mjs --assert-resolved

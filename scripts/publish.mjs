@@ -7,13 +7,15 @@
  * is why a sha of digits with a leading zero (`0123456`) is still a version:
  * without it, npm refuses the publish and the error does not say why.
  *
- * The version is applied to each package.json and is never committed. A re-run
- * finds packages already at that version and continues; it publishes what is
- * absent. A sha is a version only when the five are present. The registry
- * itself says a package may take a few minutes to become readable after it
- * is published, so the check reads each version's address again, at a short
- * interval, and fails only when one is still missing after three minutes.
- * It prints how long the five took to appear.
+ * The version is applied to each package.json and is never committed. Each
+ * publish step is idempotent: if that exact version is already on the
+ * registry, the step leaves it and moves on (da505b2 — core landed, then
+ * npm's transparency log returned 500 on relations; a re-run must not try
+ * to republish core). The final assert still fails until all five resolve.
+ * The registry itself says a package may take a few minutes to become
+ * readable after it is published, so the check reads each version's
+ * address again, at a short interval, and fails only when one is still
+ * missing after three minutes. It prints how long the five took to appear.
  *
  *   node scripts/publish.mjs
  *
@@ -91,16 +93,17 @@ export function formatWait(ms) {
 
 /**
  * What the check prints when the bound passes with a version still absent.
- * The reflex in front of a red job is to run it again. Here that publishes
- * the same immutable version a second time, and the registry refuses it.
- * One sentence says so (decision 0073: a sha is a version only when the
- * five are present — a missing read is not a missing publish).
+ * The reflex in front of a red job is to run it again. A re-run is safe:
+ * each publish step skips a version already on the registry, and publishes
+ * only what is absent. The assert stays red until the five resolve
+ * (decision 0073: a sha is a version only when the five are present —
+ * a missing read after the bound is still not a version).
  */
 export function unreadableMessage(version, missing, elapsedMs) {
   return (
     `publish: ${version} is not a version — missing ${missing.join(", ")} after ${formatWait(elapsedMs)}. ` +
     `A sha is a version only when the five packages are on the registry at it (decision 0073). ` +
-    `The five packages are probably published. Versions are immutable, and re-running the job will be refused by the registry.`
+    `Re-run the job: steps skip versions already present, and the assert stays red until the five resolve.`
   );
 }
 
@@ -168,10 +171,15 @@ export async function confirmVersions(names, version, deps = {}) {
   }
 }
 
-/** Whether the registry already holds this name at this version. */
-function onRegistry(name, version) {
-  const r = sh("npm", ["view", `${name}@${version}`, "version"], kernel);
-  if (r.status === 0 && r.stdout.trim() === version) return { present: true };
+/**
+ * Whether the registry already holds this name at this version. The seam a
+ * test replaces so a present version does not call `pnpm publish`.
+ */
+export function onRegistry(name, version, run = sh) {
+  const r = run("npm", ["view", `${name}@${version}`, "version"], kernel, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status === 0 && (r.stdout ?? "").trim() === version) return { present: true };
   const err = `${r.stderr ?? ""}${r.stdout ?? ""}`;
   if (r.status !== 0 && /E404|404 Not Found|is not in this registry/i.test(err)) {
     return { present: false };
@@ -179,42 +187,111 @@ function onRegistry(name, version) {
   return { present: false, error: err.trim() || `npm view exited ${r.status}` };
 }
 
-function publishOne(dir, name, version) {
+/**
+ * Holding tag while the five are still landing. `main` moves only after
+ * every package is readable at this version — otherwise a mid-run failure
+ * leaves `main` on a set no commit built (da505b2 published core alone).
+ */
+export const HOLD_TAG = "publishing";
+
+/**
+ * Publish one package, or skip it when that exact version is already on the
+ * registry. Returns what happened so a test can hold the skip without a
+ * registry. `exit` is the seam that stops the process on a hard failure.
+ */
+export function publishOne(dir, name, version, deps = {}) {
+  const run = deps.run ?? sh;
+  const ask = deps.onRegistry ?? ((n, v) => onRegistry(n, v, run));
+  const log = deps.log ?? ((line) => console.log(line));
+  const fail = deps.fail ?? ((line) => console.error(line));
+  const exit = deps.exit ?? ((code) => process.exit(code));
   const cwd = join(kernel, dir);
-  console.log(`\n— ${name}@${version}`);
-  const seen = onRegistry(name, version);
+  log(`\n— ${name}@${version}`);
+  const seen = ask(name, version);
   if (seen.error) {
-    console.error(`publish: could not ask the registry about ${name}@${version}:\n${seen.error}`);
-    process.exit(1);
+    fail(`publish: could not ask the registry about ${name}@${version}:\n${seen.error}`);
+    exit(1);
+    return { skipped: false, error: seen.error };
   }
   if (seen.present) {
-    console.log(`already on the registry — leaving it`);
-    return;
+    log(`already on the registry — leaving it`);
+    return { skipped: true };
   }
   // --no-git-checks: the version was applied in place and is not committed.
-  // --tag main: without it, npm moves latest, including for a prerelease.
+  // --tag publishing: main is promoted only after the five are present.
   // --provenance: the registry attests the link to this commit (0073).
   // --access public: a scoped package is private by default; without it, 402.
-  const r = sh(
+  const r = run(
     "pnpm",
-    ["publish", "--tag", "main", "--provenance", "--no-git-checks", "--access", "public"],
+    ["publish", "--tag", HOLD_TAG, "--provenance", "--no-git-checks", "--access", "public"],
     cwd,
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   if (r.status !== 0) {
-    console.error(`publish: pnpm publish failed for ${name}@${version}`);
+    fail(`publish: pnpm publish failed for ${name}@${version}`);
     if (r.stdout) process.stderr.write(r.stdout);
     if (r.stderr) process.stderr.write(r.stderr);
-    process.exit(r.status ?? 1);
+    exit(r.status ?? 1);
+    return { skipped: false, error: `pnpm publish exited ${r.status}` };
   }
   if (r.stdout) process.stdout.write(r.stdout);
   if (r.stderr) process.stderr.write(r.stderr);
-  console.log(`published`);
+  log(`published under ${HOLD_TAG}`);
+  return { skipped: false };
+}
+
+/** Point `main` at this version. Called only after the five are readable. */
+export function promoteMain(name, version, run = sh) {
+  const r = run("npm", ["dist-tag", "add", `${name}@${version}`, "main"], kernel, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (r.status !== 0) {
+    return { ok: false, error: `${r.stderr ?? ""}${r.stdout ?? ""}`.trim() || `npm dist-tag exited ${r.status}` };
+  }
+  return { ok: true };
+}
+
+/**
+ * Each package resolves at this version. A set where one is missing is
+ * pin-able; this is what refuses that set after a publish, and what the
+ * workflow runs again as its last step.
+ */
+export function assertResolved(names, version, run = sh) {
+  const missing = [];
+  for (const name of names) {
+    const r = run("npm", ["view", `${name}@${version}`, "version"], kernel, {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const got = (r.stdout ?? "").trim();
+    if (r.status !== 0 || got !== version) missing.push(name);
+  }
+  if (missing.length === 0) return { ok: true };
+  return {
+    ok: false,
+    missing,
+    message:
+      `publish: ${version} does not resolve for ${missing.join(", ")}. ` +
+      `A sha is a version only when the five packages resolve at it (decision 0073).`,
+  };
 }
 
 async function main() {
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: kernel, encoding: "utf8" }).trim();
   const version = versionOf(sha);
+  const names = PACKAGES.map(({ name }) => name);
+
+  // Workflow final step: re-check only. No publish, no tag move.
+  if (process.argv.includes("--assert-resolved")) {
+    console.log(`publish: assert ${version} resolves for the five`);
+    const resolved = assertResolved(names, version);
+    if (!resolved.ok) {
+      console.error(resolved.message);
+      process.exit(1);
+    }
+    console.log(`publish: ${version} — the five resolve`);
+    return;
+  }
+
   console.log(`publish: ${version} (commit ${sha})`);
 
   for (const { dir } of PACKAGES) setVersion(dir, version);
@@ -224,10 +301,7 @@ async function main() {
   // A sha is a version only when the five are present (0073). Three of five
   // is not that commit; an instance that pinned them would run a mix no
   // commit built. The read waits out the registry's lag and says how long.
-  const confirmed = await confirmVersions(
-    PACKAGES.map(({ name }) => name),
-    version,
-  );
+  const confirmed = await confirmVersions(names, version);
   if (!confirmed.ok) {
     if (confirmed.error) {
       console.error(`publish: could not confirm ${confirmed.error.name}@${version}:\n${confirmed.error.message}`);
@@ -236,6 +310,22 @@ async function main() {
     }
     process.exit(1);
   }
+
+  for (const name of names) {
+    const promoted = promoteMain(name, version);
+    if (!promoted.ok) {
+      console.error(`publish: could not point main at ${name}@${version}:\n${promoted.error}`);
+      process.exit(1);
+    }
+    console.log(`publish: main → ${name}@${version}`);
+  }
+
+  const resolved = assertResolved(names, version);
+  if (!resolved.ok) {
+    console.error(resolved.message);
+    process.exit(1);
+  }
+  console.log(`publish: ${version} — the five resolve`);
 }
 
 const invoked = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

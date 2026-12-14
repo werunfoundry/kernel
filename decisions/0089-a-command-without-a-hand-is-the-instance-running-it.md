@@ -109,3 +109,7 @@ On `main` at `bf91b39`. `kernel-stop-protected --scheduled` already passes
 `cron` and `system`. `kernel-inbound` and `kernel-enrol` still pass `human`
 and `cli`, and neither has a machine invocation. No route is added. No
 schedule is declared.
+
+> Built by #179, in part: `kernel-source --scheduled` and
+> `kernel-enrol --scheduled` pass `cron` and `system`. `kernel-inbound` still
+> passes `human` and `cli`. No route is added. No schedule is declared.

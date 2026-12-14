@@ -22,6 +22,8 @@
  *   --cap-days <days>   …in any window of this many days
  *   --reactive-within <min>  for a draft the reactive lane approved
  *   --live              actually enrol
+ *   --scheduled         record the run as the schedule's (`cron` / `system`);
+ *                       without it, `cli` / `human` (decision 0089)
  *
  * There is no enrolment without messages (0064 §1): a sourcing run reaches
  * a person through a list (`kernel-list`), drafts, and a person's approval.
@@ -114,8 +116,8 @@ async function main(): Promise<number> {
         channel,
         protectedMaxAgeMinutes: maxAge,
         dryRun: !flag("live"),
-        trigger: "cli",
-        actor: { type: "human" },
+        trigger: flag("scheduled") ? "cron" : "cli",
+        actor: { type: flag("scheduled") ? "system" : "human" },
         fromList: {
           listKey,
           experimentId,

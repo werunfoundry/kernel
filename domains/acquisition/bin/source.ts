@@ -14,6 +14,8 @@
  *   --per-company <n>     how many people to look up at each company; default 5
  *   --limit <n>           how many candidate companies to read
  *   --live                actually pay for completions and record people
+ *   --scheduled           record the run as the schedule's (`cron` / `system`);
+ *                         without it, `cli` / `human` (decision 0089)
  *
  * Exits 0 when the run succeeded, 1 otherwise.
  */
@@ -85,8 +87,8 @@ async function main(): Promise<number> {
           want: values("want").length ? values("want") : ["email"],
           protectedMaxAgeMinutes: maxAge,
           dryRun: !flag("live"),
-          trigger: "cli",
-          actor: { type: "human" },
+          trigger: flag("scheduled") ? "cron" : "cli",
+          actor: { type: flag("scheduled") ? "system" : "human" },
           ...(limit > 0 ? { query: { limit } } : {}),
           ...(perCompany > 0 ? { peoplePerCompany: perCompany } : {}),
         },

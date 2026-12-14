@@ -81,6 +81,18 @@
         }
       }
     },
+    "/v1/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "summary": "Runs of one process, newest first, at most 100.",
+        "parameters": [{ "name": "processKey", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The runs.", "content": { "application/json": { "schema": { "type": "object", "properties": { "runs": { "type": "array", "items": { "$ref": "#/components/schemas/Run" } } } } } } },
+          "400": { "description": "No processKey." },
+          "401": { "description": "No token, or not the instance's." }
+        }
+      }
+    },
     "/v1/runs/{id}": {
       "get": {
         "operationId": "getRun",

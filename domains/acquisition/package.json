@@ -101,7 +101,8 @@
       "kernel-approve": "./dist/bin/approve.js",
       "kernel-opt-out": "./dist/bin/opt-out.js",
       "kernel-experiment": "./dist/bin/experiment.js",
-      "kernel-template": "./dist/bin/template.js"
+      "kernel-template": "./dist/bin/template.js",
+      "kernel-draft": "./dist/bin/draft.js"
     }
   },
   "dependencies": {
@@ -134,6 +135,7 @@
     "kernel-approve": "./bin/approve.ts",
     "kernel-opt-out": "./bin/opt-out.ts",
     "kernel-experiment": "./bin/experiment.ts",
-    "kernel-template": "./bin/template.ts"
+    "kernel-template": "./bin/template.ts",
+    "kernel-draft": "./bin/draft.ts"
   }
 }

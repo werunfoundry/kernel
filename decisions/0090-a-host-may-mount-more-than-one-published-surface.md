@@ -13,38 +13,36 @@ package's published export, after `boot` and `connect` from
 specifier `@werunfoundry/api`, not the symbol `createApi`. The prose names
 one export; the guard does not.
 
-For the surface that exists, the kernel verifies the caller. `createApi`
+The kernel verifies the caller on each published surface. `createApi`
 compares the `Authorization` bearer to the instance's token inside the
 package (`api/server.ts`, the handler returned by `createApi`: hashed
 comparison, then `401` with `"the instance's token is required"`). The
 file's own rule states it: "A bearer token compared in constant time. It
 says the caller holds it — not who acts." The measurement of 14 December
-saw `GET /v1/health` answer that `401` from the kernel. The entry passes
-the token in; it does not perform the comparison.
-
-A second published surface may leave that check with the host instead.
-`createMcp` takes no token and no identity (`api/mcp.ts`, the export's
-contract). That is a different place for the same kind of check — a shared
-bearer — not a second meaning of who called.
+saw `GET /v1/health` answer that `401` from the kernel. `createMcp` does
+the same comparison (`api/mcp.ts`, before any tool runs). The entry passes
+the token in; it does not perform the comparison, and it does not decide
+who may enter.
 
 The bearer is structurally shared. The connector's API-key mode states it:
 "Every org member uses this one key and gets its access. No one signs in."
 The client transmits no identity. That is not an implementation to tighten;
 it is how this kind of caller reaches the surface.
 
-An instance that mounts that second surface — read-only, over Streamable
-HTTP — does not decide more than an entry that mounts `createApi`. Either
-surface may compare a shared bearer; neither receives who acted.
+An instance that mounts a second published surface — read-only, over
+Streamable HTTP — does not decide more than an entry that mounts
+`createApi`. Each surface compares a shared bearer; neither receives who
+acted.
 
 ## Decided
 
 **A host may mount more than one published surface.** Each surface comes
 from the kernel.
 
-**The kernel may verify a shared bearer.** A shared bearer is not an
-identity: it says the caller holds it, not who acts. The host may hold the
-same check instead; the kernel then does not see the token. In either
-place, the kernel does not receive an identity and does not invent one.
+**The kernel verifies a shared bearer.** A shared bearer is not an
+identity: it says the caller holds it, not who acts. The kernel does not
+receive an identity and does not invent one. The entry mounts; it does not
+decide who may enter.
 
 **The rule is that the entry does not decide.** 0084's sentence that the
 entry mounts `createApi` named the only published surface then. A second

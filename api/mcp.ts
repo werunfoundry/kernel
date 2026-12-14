@@ -2,10 +2,12 @@
  * mcp — the kernel's read surface over Streamable HTTP (stateless).
  *
  * The tool table sits beside `routes`. A tool names a route; the test holds
- * them equal for reads, and refuses a tool that is not a GET. Authentication
- * stays with the host: this export takes no token and no identity.
+ * them equal for reads, and refuses a tool that is not a GET. The instance's
+ * token is compared here, as `createApi` does: a shared bearer, not an
+ * identity (decision 0090).
  */
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -17,12 +19,13 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-import { routes, type ApiDeps } from "./server.js";
+import { MIN_TOKEN, routes, type ApiDeps } from "./server.js";
 
 export type McpDeps = {
   db: Database;
   fingerprints: Fingerprinter;
   domains: readonly DomainManifest[];
+  token: string;
 };
 
 /** One tool, bound to one route. The method is part of the table so a write cannot hide as a name. */
@@ -69,19 +72,40 @@ async function invoke(
   if (tool.path === "/v1/runs" && typeof args.processKey === "string") query.set("processKey", args.processKey);
   if (tool.path === "/v1/drafts" && typeof args.state === "string") query.set("state", args.state);
   // Handlers that need ApiDeps.token never run here: every tool is a GET, and
-  // GET handlers do not read the token. Pass a placeholder so the type holds.
-  return route.handler({ ...deps, token: "x".repeat(32) } as ApiDeps, { params, query, body: undefined });
+  // GET handlers do not read the token. Pass the surface's own so the type holds.
+  return route.handler({ ...deps } as ApiDeps, { params, query, body: undefined });
 }
 
 function asText(reply: Reply) {
   return { content: [{ type: "text" as const, text: JSON.stringify(reply.body) }], structuredContent: reply.body as Record<string, unknown> };
 }
 
-/** The request handler. No token: the host verified the caller before this ran. */
+const digest = (s: string) => createHash("sha256").update(s).digest();
+
+/**
+ * The request handler. Refuses to exist without a token long enough to be
+ * one, and compares it before any tool runs — same shape as `createApi`.
+ */
 export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResponse) => void {
+  if (typeof deps.token !== "string" || deps.token.length < MIN_TOKEN) {
+    throw new Error(`the MCP surface needs the instance's token, at least ${MIN_TOKEN} characters`);
+  }
+  const expected = digest(deps.token);
   toolsAreReads(tools);
 
+  const refuse = (res: ServerResponse, status: number, refused: string) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify({ refused }));
+  };
+
   return (req, res) => {
+    const header = req.headers.authorization ?? "";
+    const given = header.startsWith("Bearer ") ? header.slice(7) : "";
+    // Hashed first, so the comparison takes the same time whatever the length.
+    if (!timingSafeEqual(digest(given), expected)) {
+      return refuse(res, 401, "the instance's token is required");
+    }
+
     void (async () => {
       const server = new McpServer({ name: "werunfoundry", version: "0.1.0" });
 
@@ -126,8 +150,7 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
       await transport.handleRequest(req, res);
     })().catch(() => {
       if (!res.headersSent) {
-        res.writeHead(500, { "content-type": "application/json" });
-        res.end(JSON.stringify({ refused: "the MCP surface failed" }));
+        refuse(res, 500, "the MCP surface failed");
       }
     });
   };

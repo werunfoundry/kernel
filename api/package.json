@@ -11,6 +11,7 @@
   "type": "module",
   "exports": {
     ".": "./server.ts",
+    "./mcp": "./mcp.ts",
     "./openapi.json": "./openapi.json"
   },
   "publishConfig": {
@@ -20,15 +21,31 @@
         "types": "./dist/server.d.ts",
         "default": "./dist/server.js"
       },
+      "./mcp": {
+        "types": "./dist/mcp.d.ts",
+        "default": "./dist/mcp.js"
+      },
       "./openapi.json": "./openapi.json"
     },
     "bin": {
       "kernel-api": "./dist/bin/serve.js"
     }
   },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^3.25 || ^4.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
   "dependencies": {
-    "@werunfoundry/core": "workspace:*",
     "@werunfoundry/acquisition": "workspace:*",
+    "@werunfoundry/core": "workspace:*",
     "@werunfoundry/relations": "workspace:*",
     "drizzle-orm": "^0.45.2"
   },
@@ -44,5 +61,9 @@
   ],
   "bin": {
     "kernel-api": "./bin/serve.ts"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^3.25"
   }
 }

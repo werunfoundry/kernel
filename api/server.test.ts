@@ -19,6 +19,7 @@ import { loadDomain } from "@werunfoundry/core/manifest/load";
 import { fingerprinter, generateSecret } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
+import { tools } from "./mcp.js";
 import { createApi, routes } from "./server.js";
 
 const base = process.env.TEST_DATABASE_URL;
@@ -87,6 +88,11 @@ describe("the contract", () => {
   it("serves exactly the operations the OpenAPI document describes", () => {
     const documented = Object.entries(spec.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m} ${path}`)).sort();
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), documented);
+  });
+
+  it("exposes every GET route as an MCP tool, and no write", () => {
+    const reads = routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`).sort();
+    assert.deepEqual(tools.map((t) => `${t.method} ${t.path}`).sort(), reads);
   });
 
   it("refuses to exist without a token long enough to be one", () => {
@@ -161,5 +167,26 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     const [{ id }] = await rows("insert into core.run (process_key, trigger, actor_type) values ('t', 'cli', 'system') returning id");
     assert.equal(((await (await call("GET", `/v1/runs/${id}`)).json()) as { processKey: string }).processKey, "t");
     assert.equal((await call("GET", concrete("/v1/runs/{id}"))).status, 404);
+  });
+
+  it("lists runs by processKey, and refuses without it", async () => {
+    assert.equal((await call("GET", "/v1/runs")).status, 400);
+    const [{ id }] = await rows("insert into core.run (process_key, trigger, actor_type) values ('list.t', 'cli', 'system') returning id");
+    const res = await call("GET", "/v1/runs?processKey=list.t");
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { runs: { id: string; processKey: string }[] };
+    assert.equal(body.runs.length, 1);
+    const [first] = body.runs;
+    assert.ok(first);
+    assert.deepEqual([first.id, first.processKey], [id, "list.t"]);
+  });
+
+  it("caps the list at 100 and keeps the rest in the table", async () => {
+    for (let i = 0; i < 101; i++) {
+      await rows("insert into core.run (process_key, trigger, actor_type) values ('list.cap', 'cli', 'system')");
+    }
+    const listed = (await (await call("GET", "/v1/runs?processKey=list.cap")).json()) as { runs: unknown[] };
+    assert.equal(listed.runs.length, 100);
+    assert.equal((await rows("select count(*)::int as n from core.run where process_key = 'list.cap'"))[0].n, 101);
   });
 });

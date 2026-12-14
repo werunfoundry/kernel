@@ -15,7 +15,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
 import { run } from "@werunfoundry/core/db/schema";
 import type { DomainManifest } from "@werunfoundry/core/manifest/types";
@@ -83,6 +83,36 @@ const draftView = (d: typeof draft.$inferSelect) => ({
 
 export const routes: { method: string; path: string; handler: Handler }[] = [
   { method: "get", path: "/v1/health", handler: async () => ({ status: 200, body: { ok: true } }) },
+  {
+    method: "get",
+    path: "/v1/runs",
+    handler: async ({ db }, { query }) => {
+      const processKey = query.get("processKey");
+      if (!processKey) throw new BadRequest("processKey is required");
+      const rows = await db
+        .select()
+        .from(run)
+        .where(eq(run.processKey, processKey))
+        .orderBy(desc(run.startedAt), desc(run.id))
+        .limit(100);
+      return {
+        status: 200,
+        body: {
+          runs: rows.map(({ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error }) => ({
+            id,
+            processKey: key,
+            status,
+            actorType,
+            actorId,
+            dryRun,
+            startedAt,
+            finishedAt,
+            error,
+          })),
+        },
+      };
+    },
+  },
   {
     method: "get",
     path: "/v1/runs/{id}",

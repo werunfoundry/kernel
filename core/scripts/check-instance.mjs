@@ -200,8 +200,9 @@ for (const file of tracked) {
  *
  * Permitted, and nothing else: the wiring, a relative specifier that stays
  * under `scripts/`; that caller surface — `@werunfoundry/api`,
- * `@werunfoundry/api/openapi.json`, and `boot`, `connect` and `compose`
- * from `@werunfoundry/core`; a `node:` module. Anything else is refused.
+ * `@werunfoundry/api/mcp`, `@werunfoundry/api/openapi.json`, and `boot`,
+ * `connect` and `compose` from `@werunfoundry/core`; a `node:` module.
+ * Anything else is refused. `@werunfoundry/api/mcp` is 0090's machine form.
  * A domain package's own entry is not the caller surface:
  * `@werunfoundry/relations` and `@werunfoundry/acquisition` re-export
  * `db/schema` from their `index.ts`, so the bare import brings a schema in.
@@ -210,6 +211,7 @@ for (const file of tracked) {
 const ENTRY_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(["'])([^"']+)\1/gm;
 const ENTRY_SURFACE = new Set([
   "@werunfoundry/api",
+  "@werunfoundry/api/mcp",
   "@werunfoundry/api/openapi.json",
   "@werunfoundry/core/runtime/boot",
   "@werunfoundry/core/runtime/connect",

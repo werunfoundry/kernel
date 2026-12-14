@@ -150,8 +150,9 @@ export function compose(options) {
         'import { boot } from "@werunfoundry/core/runtime/boot";',
         'import { connect } from "@werunfoundry/core/runtime/connect";',
         'import { createApi } from "@werunfoundry/api";',
+        'import { createMcp } from "@werunfoundry/api/mcp";',
         '// import { schema } from "@werunfoundry/acquisition";',
-        "export const entry = compose ?? spawn ?? boot ?? connect ?? createApi;",
+        "export const entry = compose ?? spawn ?? boot ?? connect ?? createApi ?? createMcp;",
         "",
       ].join("\n"),
     }));

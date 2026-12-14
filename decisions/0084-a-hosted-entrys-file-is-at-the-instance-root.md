@@ -1,5 +1,10 @@
 # 0084 — A hosted entry is a file at the instance root
 
+> Superseded in part by [0090](0090-a-host-may-mount-more-than-one-published-surface.md):
+> the rule is that the entry does not decide; `createApi` was the only
+> published surface then, and a second surface that does not decide either
+> honours the same rule.
+
 > Built by #172, in part: the wiring `scripts/compose.ts`, whose imports the
 > check reads — the composition root, and not a domain's `runtime/` or a
 > schema. The hosted entry under `api/` is not built. The allowed paths are

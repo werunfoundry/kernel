@@ -13,7 +13,19 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
 
-import { confirmVersions, formatWait, PACKAGES, readVersion, unreadableMessage, versionAddress, versionOf } from "./publish.mjs";
+import {
+  assertResolved,
+  confirmVersions,
+  formatWait,
+  HOLD_TAG,
+  PACKAGES,
+  promoteMain,
+  publishOne,
+  readVersion,
+  unreadableMessage,
+  versionAddress,
+  versionOf,
+} from "./publish.mjs";
 
 const require = createRequire(import.meta.url);
 const npmRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
@@ -142,7 +154,7 @@ describe("confirmVersions — the registry may take a few minutes", () => {
     assert.equal(time.sleeps(), 36);
     assert.match(
       unreadableMessage(PUBLISHED, seen.missing, seen.elapsedMs),
-      /The five packages are probably published\. Versions are immutable, and re-running the job will be refused by the registry\./,
+      /Re-run the job: steps skip versions already present, and the assert stays red until the five resolve\./,
     );
   });
 
@@ -155,5 +167,113 @@ describe("confirmVersions — the registry may take a few minutes", () => {
     assert.equal(seen.ok, false);
     assert.equal(seen.error.message, "answered 500");
     assert.equal(time.sleeps(), 0);
+  });
+});
+
+describe("main moves only after the five resolve", () => {
+  it("holds under publishing, not main", () => {
+    assert.equal(HOLD_TAG, "publishing");
+  });
+
+  it("assertResolved passes when every package answers the version", () => {
+    const run = (_cmd, args) => {
+      const spec = args[1];
+      const name = spec.slice(0, spec.lastIndexOf("@"));
+      assert.ok(FIVE.includes(name), spec);
+      return { status: 0, stdout: `${PUBLISHED}\n`, stderr: "" };
+    };
+    assert.deepEqual(assertResolved(FIVE, PUBLISHED, run), { ok: true });
+  });
+
+  it("assertResolved fails when one package is missing — the da505b2 shape", () => {
+    const run = (_cmd, args) => {
+      const spec = args[1];
+      if (spec.startsWith("@werunfoundry/api@")) return { status: 1, stdout: "", stderr: "E404" };
+      return { status: 0, stdout: `${PUBLISHED}\n`, stderr: "" };
+    };
+    const seen = assertResolved(FIVE, PUBLISHED, run);
+    assert.equal(seen.ok, false);
+    assert.deepEqual(seen.missing, ["@werunfoundry/api"]);
+    assert.match(seen.message, /does not resolve/);
+  });
+
+  it("promoteMain points main at the version", () => {
+    const calls = [];
+    const run = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    assert.deepEqual(promoteMain("@werunfoundry/core", PUBLISHED, run), { ok: true });
+    assert.deepEqual(calls, [["npm", "dist-tag", "add", `@werunfoundry/core@${PUBLISHED}`, "main"]]);
+  });
+});
+
+describe("idempotent publish — a present version is left alone", () => {
+  // da505b2: core was on the registry, relations hit TLOG_CREATE_ENTRY_ERROR.
+  // Re-running must skip core and keep the assert red until the five resolve.
+
+  it("skips pnpm publish when that exact version is already on the registry", () => {
+    const calls = [];
+    const lines = [];
+    const result = publishOne("core", "@werunfoundry/core", PUBLISHED, {
+      onRegistry: () => ({ present: true }),
+      run: (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      log: (line) => lines.push(line),
+      exit: (code) => {
+        throw new Error(`exit ${code}`);
+      },
+    });
+    assert.deepEqual(result, { skipped: true });
+    assert.equal(calls.length, 0);
+    assert.match(lines.join("\n"), /already on the registry/);
+  });
+
+  it("publishes under the holding tag when the version is absent", () => {
+    const calls = [];
+    const result = publishOne("domains/relations", "@werunfoundry/relations", PUBLISHED, {
+      onRegistry: () => ({ present: false }),
+      run: (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return { status: 0, stdout: "ok\n", stderr: "" };
+      },
+      log: () => {},
+      exit: (code) => {
+        throw new Error(`exit ${code}`);
+      },
+    });
+    assert.deepEqual(result, { skipped: false });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].slice(0, 2), ["pnpm", "publish"]);
+    assert.ok(calls[0].includes(HOLD_TAG));
+  });
+
+  it("assert stays red while the five do not all resolve — even after a skip", () => {
+    const present = new Set(["@werunfoundry/core"]);
+    const run = (_cmd, args) => {
+      const spec = args[1];
+      const name = spec.slice(0, spec.lastIndexOf("@"));
+      if (present.has(name)) return { status: 0, stdout: `${PUBLISHED}\n`, stderr: "" };
+      return { status: 1, stdout: "", stderr: "E404" };
+    };
+    // One already published does not make the job green.
+    assert.deepEqual(publishOne("core", "@werunfoundry/core", PUBLISHED, {
+      onRegistry: () => ({ present: true }),
+      run,
+      log: () => {},
+      exit: () => {
+        throw new Error("exit");
+      },
+    }), { skipped: true });
+    const seen = assertResolved(FIVE, PUBLISHED, run);
+    assert.equal(seen.ok, false);
+    assert.deepEqual(seen.missing, [
+      "@werunfoundry/relations",
+      "@werunfoundry/acquisition",
+      "@werunfoundry/api",
+      "@werunfoundry/adapters",
+    ]);
   });
 });

@@ -32,7 +32,7 @@ import type { PeopleSource } from "@werunfoundry/relations/contracts/people-sour
 
 import type { ProtectedAccount, TargetCompany, TargetList } from "../contracts/target-list.js";
 import type { SourceRequest } from "./source.js";
-import { addressesElsewhere, companiesWanted, source } from "./source.js";
+import { addressesElsewhere, companiesWanted, source, sourcingRunSummary } from "./source.js";
 
 const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_source_${process.pid}`;
@@ -224,7 +224,11 @@ const request = (over: Partial<SourceRequest> = {}): SourceRequest => ({
   actor: { type: "system", id: "test" },
   ...over,
 });
-const run = (over: Partial<SourceRequest> = {}, fingerprints = fingerprinter("T1", { T1: SECRET }, [], identity)) => source({ db, registry, identity, fingerprints, now: () => NOW }, request(over));
+const run = (
+  over: Partial<SourceRequest> = {},
+  fingerprints = fingerprinter("T1", { T1: SECRET }, [], identity),
+  deps: { summaryOf?: Parameters<typeof source>[0]["summaryOf"] } = {},
+) => source({ db, registry, identity, fingerprints, now: () => NOW, ...deps }, request(over));
 
 const recorded = async () => (await client.query("select email from relations.person order by email")).rows.map((r) => r.email as string);
 const outcomes = async (runId: string) =>
@@ -233,7 +237,13 @@ const outcomes = async (runId: string) =>
     outcome: string;
     has_person: boolean;
   }[];
-const runRow = async (id: string) => (await client.query("select status, dry_run, error from core.run where id = $1", [id])).rows[0] as { status: string; dry_run: boolean; error: string | null };
+const runRow = async (id: string) =>
+  (await client.query("select status, dry_run, error, summary from core.run where id = $1", [id])).rows[0] as {
+    status: string;
+    dry_run: boolean;
+    error: string | null;
+    summary: Record<string, unknown> | null;
+  };
 /** The register refuses a truncate that would destroy an entry (0052); between tests, its triggers are set aside, as only a database's owner can. */
 const forgetRegister = () => client.query("set session_replication_role = replica; truncate relations.suppression; set session_replication_role = origin");
 const kept = (r: Awaited<ReturnType<typeof run>>) => r.looked.filter((l) => l.outcome === "kept").map((l) => l.person?.keys.find((k) => k.kind === "email")?.value);
@@ -325,6 +335,11 @@ describe("the company pass, before anything is spent", { skip: base ? false : "T
     assert.deepEqual([world.searched, world.completed], [[], []]);
     assert.deepEqual(await recorded(), []);
     assert.equal((await runRow(r.runId)).status, "failed");
+    // A stopped run still carries what was true when it stopped (0091).
+    const summary = (await runRow(r.runId)).summary;
+    assert.ok(summary, "a stopped run left summary null");
+    assert.equal(summary.candidates, 1);
+    assert.deepEqual(summary, sourcingRunSummary(r));
   });
 
   it("records a CRM refusal whole in the run, however long: the provider is quoted, not paraphrased", async () => {
@@ -557,6 +572,29 @@ describe("a dry run", { skip: base ? false : "TEST_DATABASE_URL is not set" }, (
     assert.deepEqual([world.completed, await recorded()], [[], []]);
     assert.deepEqual((await outcomes(r.runId)).map((o) => o.outcome), ["simulated", "simulated"]);
     assert.equal((await runRow(r.runId)).dry_run, true);
+  });
+
+  it("writes a non-null summary of the funnel counts (0091)", async () => {
+    const r = await run({ dryRun: true });
+    const row = await runRow(r.runId);
+    assert.ok(row.summary, "a dry run left summary null");
+    assert.deepEqual(row.summary, sourcingRunSummary(r));
+    assert.equal(row.summary.candidates, 1);
+    assert.equal(row.summary.kept, 2);
+    assert.equal((row.summary.companyPass as { examined: number }).examined, 1);
+    assert.equal(row.summary.peopleSearches, 1);
+    assert.equal(row.summary.peopleTaken, 2);
+    assert.equal(row.summary.completions, 2);
+  });
+
+  it("leaves summary null when Finish is not passed one — the call is what writes it", async () => {
+    // Contre-témoin: remove only summaryOf's return; the same dry run then
+    // closes with a null column, so the non-null above was this argument.
+    const r = await run({ dryRun: true }, fingerprinter("T1", { T1: SECRET }, [], identity), {
+      summaryOf: () => undefined,
+    });
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.equal((await runRow(r.runId)).summary, null);
   });
 });
 

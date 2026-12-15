@@ -56,7 +56,7 @@ import type { Identity, IdentityVocabulary } from "@werunfoundry/core/identity";
 import { checkIdentity, hostOf, normalizeIdentity } from "@werunfoundry/core/identity";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Registry } from "@werunfoundry/core/runtime/resolve";
-import type { ActorKind, Database, OpenRun, Trigger } from "@werunfoundry/core/runtime/run";
+import type { ActorKind, Database, OpenRun, RunSummary, Trigger } from "@werunfoundry/core/runtime/run";
 import { openRun } from "@werunfoundry/core/runtime/run";
 import type { Crm, CrmCompany } from "@werunfoundry/relations/contracts/crm";
 import type { Cost, Enrichment, KeyStatus, SequenceStep } from "@werunfoundry/relations/contracts/enrichment";
@@ -171,6 +171,12 @@ export interface SourceDeps {
   /** What the one reader recognises the register's entries with (0055): boot's. */
   fingerprints: Fingerprinter;
   now?: () => Date;
+  /**
+   * What Finish gets as `summary` (0091). Default: the report's counts.
+   * The counter-witness replaces this with a function that returns nothing,
+   * so the column stays null and the test sees that the write was this call.
+   */
+  summaryOf?: (report: SourceReport) => RunSummary | undefined;
 }
 
 class Stop extends Error {}
@@ -221,6 +227,31 @@ export const COMPANY_BATCH = 20;
 export function companiesWanted(maxPeople: number, perCompany: number): number {
   const need = Math.ceil(maxPeople / perCompany);
   return need + Math.max(1, Math.ceil(need / 4));
+}
+
+/**
+ * Counts the sourcing report already computed, for `core.run.summary` (0091).
+ * Numbers only — `companyPass.exhausted` is a boolean and stays off the row.
+ * `kept` is every person outcome that would contact (`kept` live, `simulated`
+ * dry), so `kept / candidates` sizes the next run either way.
+ */
+export function sourcingRunSummary(report: SourceReport): RunSummary {
+  const kept = report.looked.filter(
+    (l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated"),
+  ).length;
+  return {
+    candidates: report.candidates,
+    kept,
+    companyPass: {
+      wanted: report.companyPass.wanted,
+      survived: report.companyPass.survived,
+      examined: report.companyPass.examined,
+      skippedAsExamined: report.companyPass.skippedAsExamined,
+    },
+    peopleSearches: report.peopleSearches,
+    peopleTaken: report.peopleTaken,
+    completions: report.completions,
+  };
 }
 
 /**
@@ -601,8 +632,13 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
     }
   } catch (thrown) {
     if (!(thrown instanceof Stop)) {
+      const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
       await open
-        .finish({ status: "failed", error: bounded(thrown instanceof Error ? thrown.message : String(thrown)) })
+        .finish({
+          status: "failed",
+          error: bounded(thrown instanceof Error ? thrown.message : String(thrown)),
+          ...(summary !== undefined ? { summary } : {}),
+        })
         .catch(() => {});
       throw thrown;
     }
@@ -614,8 +650,11 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
   report.spentOnExcludedPeople = total(excludedCosts);
 
   try {
+    const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
     await open.finish(
-      report.status === "succeeded" ? { status: "succeeded" } : { status: report.status, error: bounded(report.stoppedBy ?? "") },
+      report.status === "succeeded"
+        ? { status: "succeeded", ...(summary !== undefined ? { summary } : {}) }
+        : { status: report.status, error: bounded(report.stoppedBy ?? ""), ...(summary !== undefined ? { summary } : {}) },
     );
     report.recorded = true;
   } catch (error) {

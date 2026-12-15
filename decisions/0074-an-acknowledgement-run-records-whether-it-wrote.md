@@ -1,5 +1,9 @@
 # 0074 — An acknowledgement run records whether it wrote
 
+> Completed by [0091](0091-a-run-keeps-a-summary-of-counts.md): `Finish`
+> stores a second caller-named fact that is not `status` and not `error` —
+> a `summary` of counts — under the same rule that core does not read it.
+
 Completes [0034](0034-an-uncovered-customer-is-acknowledged-by-a-person.md),
 whose acknowledgement is a person's act in its own run, with the fact the
 run does not record: whether the write happened.

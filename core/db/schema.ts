@@ -130,6 +130,12 @@ export const run = core.table(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     error: text("error"),
+
+    /**
+     * Caller-named counts at close (0091). Core stores and does not read.
+     * Shape is enforced at Finish: an object of numbers, recursively.
+     */
+    summary: jsonb("summary"),
   },
   (t) => [
     /** `listRunsForProcess` on the health check, newest first. */

@@ -55,13 +55,6 @@ when the run stopped are the ones worth reading later — especially when
 the stop is what one will size against. Closing without a summary when the
 runtime had already computed one leaves the same hole this decision fills.
 
-## Not built yet
-
-`Finish` accepts `summary` and `core.run` has the column; both refuse a
-non-counts shape at write. Sourcing still prints its aggregates and writes
-none of them on the run. 0074's `wrote` remains as that decision's *Not
-built yet* states; this decision does not build it.
-
 ## Rules out
 
 - Reconstructing `candidates` from `sourcing_result`, or treating the

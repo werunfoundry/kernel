@@ -98,7 +98,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
       return {
         status: 200,
         body: {
-          runs: rows.map(({ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error }) => ({
+          runs: rows.map(({ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }) => ({
             id,
             processKey: key,
             status,
@@ -108,6 +108,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
             startedAt,
             finishedAt,
             error,
+            summary,
           })),
         },
       };
@@ -119,8 +120,8 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
     handler: async ({ db }, { params }) => {
       const [r] = await db.select().from(run).where(eq(run.id, uuid(params.id, "the run id")));
       if (!r) return { status: 404, body: { refused: "no such run" } };
-      const { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error } = r;
-      return { status: 200, body: { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error } };
+      const { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary } = r;
+      return { status: 200, body: { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary } };
     },
   },
   {

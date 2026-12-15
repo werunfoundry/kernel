@@ -27,7 +27,7 @@
       },
       "Run": {
         "type": "object",
-        "required": ["id", "processKey", "status", "actorType", "dryRun", "startedAt"],
+        "required": ["id", "processKey", "status", "actorType", "dryRun", "startedAt", "summary"],
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "processKey": { "type": "string" },
@@ -37,7 +37,11 @@
           "dryRun": { "type": "boolean" },
           "startedAt": { "type": "string", "format": "date-time" },
           "finishedAt": { "type": ["string", "null"], "format": "date-time" },
-          "error": { "type": ["string", "null"] }
+          "error": { "type": ["string", "null"] },
+          "summary": {
+            "type": ["object", "null"],
+            "description": "Counts the run closed with (decision 0091), or null when it declared none. A property of the run row — not the OpenAPI operation-level summary field on paths."
+          }
         }
       },
       "Draft": {

@@ -5,10 +5,11 @@
  */
 
 import { strict as assert } from "node:assert";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -33,7 +34,19 @@ let origin = "";
 const domains = ["relations", "acquisition"].map((d) => loadDomain(join(import.meta.dirname, `../domains/${d}/domain.yaml`)).manifest!);
 /** The register's reader, under one version whose secret is held (0055). */
 const fingerprints = fingerprinter("T1", { T1: generateSecret() }, [], identityVocabulary(domains));
-const spec = JSON.parse(readFileSync(join(import.meta.dirname, "openapi.json"), "utf8")) as { paths: Record<string, Record<string, unknown>> };
+const spec = JSON.parse(readFileSync(join(import.meta.dirname, "openapi.json"), "utf8")) as {
+  paths: Record<string, Record<string, unknown>>;
+  components: { schemas: { Run: { properties: Record<string, unknown>; required: string[] } } };
+};
+/** The two destructurings that put `summary` on the wire (0091). */
+const listRunFields =
+  "{ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }";
+const getRunFields =
+  "{ id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }";
+const listRunFieldsWithoutSummary =
+  "{ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error }";
+const getRunFieldsWithoutSummary =
+  "{ id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error }";
 
 before(async () => {
   if (!base) return;
@@ -88,6 +101,19 @@ describe("the contract", () => {
   it("serves exactly the operations the OpenAPI document describes", () => {
     const documented = Object.entries(spec.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m} ${path}`)).sort();
     assert.deepEqual(routes.map((r) => `${r.method} ${r.path}`).sort(), documented);
+  });
+
+  it("documents every field the run routes return, including summary", () => {
+    // Paths use OpenAPI's operation `summary`; the run row's counts live under
+    // components.schemas.Run.properties.summary — different keys, same word.
+    assert.ok(spec.paths["/v1/runs"]?.get && "summary" in (spec.paths["/v1/runs"]!.get as object));
+    assert.ok(spec.paths["/v1/runs/{id}"]?.get && "summary" in (spec.paths["/v1/runs/{id}"]!.get as object));
+    assert.ok("summary" in spec.components.schemas.Run.properties);
+    assert.ok(spec.components.schemas.Run.required.includes("summary"));
+    const source = readFileSync(join(import.meta.dirname, "server.ts"), "utf8");
+    assert.equal(source.split(listRunFields).length, 2, "listRuns destructures summary into each run");
+    // Destructuring and the returned body use the same shape — two sites.
+    assert.equal(source.split(getRunFields).length, 3, "getRun names summary in the destructuring and the body");
   });
 
   it("exposes every GET route as an MCP tool, and no write", () => {
@@ -169,16 +195,81 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     assert.equal((await call("GET", concrete("/v1/runs/{id}"))).status, 404);
   });
 
+  it("returns a run's summary object, and null when the column is null — never omits the field", async () => {
+    const counts = { candidates: 10, kept: 3, companyPass: { examined: 5 } };
+    const [{ id: withSummary }] = await rows(
+      "insert into core.run (process_key, trigger, actor_type, status, summary) values ('sum.obj', 'cli', 'system', 'succeeded', $1::jsonb) returning id",
+      [JSON.stringify(counts)],
+    );
+    const [{ id: without }] = await rows(
+      "insert into core.run (process_key, trigger, actor_type, status) values ('sum.null', 'cli', 'system', 'succeeded') returning id",
+    );
+    const got = (await (await call("GET", `/v1/runs/${withSummary}`)).json()) as Record<string, unknown>;
+    assert.deepEqual(got.summary, counts);
+    assert.ok(Object.keys(got).includes("summary"), "summary was absent from the body");
+    assert.deepEqual(Object.keys(got).sort(), Object.keys(spec.components.schemas.Run.properties).sort());
+
+    const empty = (await (await call("GET", `/v1/runs/${without}`)).json()) as Record<string, unknown>;
+    assert.equal(empty.summary, null);
+    assert.ok(Object.keys(empty).includes("summary"), "a null summary omitted the field");
+
+    const listed = (await (await call("GET", "/v1/runs?processKey=sum.obj")).json()) as { runs: Record<string, unknown>[] };
+    assert.equal(listed.runs.length, 1);
+    assert.deepEqual(listed.runs[0]?.summary, counts);
+    const listedNull = (await (await call("GET", "/v1/runs?processKey=sum.null")).json()) as { runs: Record<string, unknown>[] };
+    assert.equal(listedNull.runs[0]?.summary, null);
+    assert.ok(Object.keys(listedNull.runs[0] ?? {}).includes("summary"));
+  });
+
+  it("without summary in the destructuring, the response no longer carries the field", async () => {
+    // Contre-témoin: remove only summary from both handlers' destructuring and
+    // returned literals. The same GET then omits the field the witness required.
+    const here = import.meta.dirname;
+    const source = readFileSync(join(here, "server.ts"), "utf8");
+    assert.equal(source.split(listRunFields).length, 2, "listRuns destructuring is the one guard");
+    assert.equal(source.split(getRunFields).length, 3, "getRun destructuring and body are the guard");
+    const stripped = source
+      .replaceAll(listRunFields, listRunFieldsWithoutSummary)
+      .replaceAll(getRunFields, getRunFieldsWithoutSummary)
+      .replaceAll("\n            summary,\n", "\n");
+    assert.notEqual(stripped, source);
+    assert.equal(stripped.includes("summary"), false, "summary still named after the strip");
+    const unguardedPath = join(here, `server-no-summary-${process.pid}.ts`);
+    writeFileSync(unguardedPath, stripped);
+    try {
+      const mod = (await import(pathToFileURL(unguardedPath).href + `?t=${Date.now()}`)) as {
+        createApi: typeof createApi;
+      };
+      const [{ id }] = await rows(
+        "insert into core.run (process_key, trigger, actor_type, status, summary) values ('sum.guard', 'cli', 'system', 'succeeded', $1::jsonb) returning id",
+        [JSON.stringify({ candidates: 1 })],
+      );
+      const lone = createServer(mod.createApi({ db: drizzle(client) as unknown as Database, fingerprints, domains, token }));
+      await new Promise<void>((r) => lone.listen(0, "127.0.0.1", r));
+      const port = (lone.address() as AddressInfo).port;
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/v1/runs/${id}`, { headers: { authorization: `Bearer ${token}` } });
+        const body = (await res.json()) as Record<string, unknown>;
+        assert.equal(Object.keys(body).includes("summary"), false, "removing the destructuring still returned summary");
+      } finally {
+        await new Promise((r) => lone.close(r));
+      }
+    } finally {
+      rmSync(unguardedPath, { force: true });
+    }
+  });
+
   it("lists runs by processKey, and refuses without it", async () => {
     assert.equal((await call("GET", "/v1/runs")).status, 400);
     const [{ id }] = await rows("insert into core.run (process_key, trigger, actor_type) values ('list.t', 'cli', 'system') returning id");
     const res = await call("GET", "/v1/runs?processKey=list.t");
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { runs: { id: string; processKey: string }[] };
+    const body = (await res.json()) as { runs: { id: string; processKey: string; summary: unknown }[] };
     assert.equal(body.runs.length, 1);
     const [first] = body.runs;
     assert.ok(first);
     assert.deepEqual([first.id, first.processKey], [id, "list.t"]);
+    assert.equal(first.summary, null);
   });
 
   it("caps the list at 100 and keeps the rest in the table", async () => {

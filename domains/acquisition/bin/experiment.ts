@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { checkExperiment, findExperimentBySlug, recordExperiment, startExperiment, type Lane } from "@werunfoundry/core/runtime/experiment";
 
 import { readyToStart, templatesOf } from "../runtime/template.js";
@@ -80,6 +80,7 @@ async function main(): Promise<number> {
   const declaredTypes = new Set(booted.domains.flatMap((d) => d.experimentTypes ?? []));
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "experiment");
   } catch (error) {
     console.log(`experiment: cannot reach the database — ${(error as Error).message}`);

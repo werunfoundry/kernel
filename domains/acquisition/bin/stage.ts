@@ -21,7 +21,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { nameCompany, namePerson } from "@werunfoundry/relations/runtime/record";
 import { checkDeclaration, planDeclaration, readMoment } from "@werunfoundry/relations/runtime/relationship";
 
@@ -77,6 +77,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "stage");
   } catch (error) {
     console.log(`stage: cannot reach the database — ${(error as Error).message}`);

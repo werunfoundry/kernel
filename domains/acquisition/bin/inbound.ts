@@ -24,7 +24,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import { pullInbound } from "../runtime/inbound.js";
 import { pullTouches } from "../runtime/touches.js";
@@ -59,6 +59,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "inbound");
   } catch (error) {
     console.log(`inbound: cannot reach the database — ${(error as Error).message}`);

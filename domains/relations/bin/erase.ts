@@ -28,7 +28,7 @@ import { createInterface } from "node:readline";
 import { eq } from "drizzle-orm";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { erase, ErasureRefused, NOT_REACHED, planBeforeErasure, planDuringErasure, planErasure } from "@werunfoundry/core/runtime/erase";
 
 import { person } from "../db/schema.js";
@@ -71,6 +71,7 @@ async function main(): Promise<number> {
     console.log("erase: DATABASE_URL is not set.");
     return 1;
   }
+  console.log(namedDatabase(url));
   const connection = await connect(url, root, "erase");
   const reach = { registry: booted.registry, root, fingerprints: booted.fingerprints };
   try {

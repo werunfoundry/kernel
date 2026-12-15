@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { findExperiment } from "@werunfoundry/core/runtime/decision";
 
 import type { AwaitingDraft } from "../runtime/approve.js";
@@ -108,6 +108,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "approve");
   } catch (error) {
     console.log(`approve: cannot reach the database — ${(error as Error).message}`);

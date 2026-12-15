@@ -24,7 +24,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { findExperimentBySlug } from "@werunfoundry/core/runtime/experiment";
 
 import { checkTemplate, recordTemplate, templatesOf, type TemplateToRecord } from "../runtime/template.js";
@@ -82,6 +82,7 @@ async function main(): Promise<number> {
   const channels = new Set(booted.domains.flatMap((d) => d.channels ?? []));
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "template");
   } catch (error) {
     console.log(`template: cannot reach the database — ${(error as Error).message}`);

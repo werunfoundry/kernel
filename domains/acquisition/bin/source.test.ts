@@ -4,6 +4,9 @@
  * removes only that ternary, and the same `--scheduled` then records `cli` /
  * `human`.
  *
+ * Also the report: the first line names host and database (never credentials),
+ * and `--scheduled` keeps accounts while person lines stay at the terminal.
+ *
  * The root is a throwaway one linked to the template's files, as
  * `stop-protected`'s tests are.
  */
@@ -26,6 +29,11 @@ const command = join(import.meta.dirname, "source.ts");
 /** The attribution ternary copied from `stop-protected` (decision 0089). */
 const guard = 'trigger: flag("scheduled") ? "cron" : "cli",\n          actor: { type: flag("scheduled") ? "system" : "human" },';
 const unguardedAttribution = 'trigger: "cli",\n          actor: { type: "human" },';
+/** Person lines stay off scheduled reports; removing this prints them again. */
+const peopleGuard = "const peopleDetail = !flag(\"scheduled\");";
+const unguardedPeople = "const peopleDetail = true;";
+/** The database line before connect; removing it leaves `run:` first. */
+const databaseGuard = "console.log(namedDatabase(url));";
 let admin: Client;
 let client: Client;
 let url: string;
@@ -53,7 +61,9 @@ before(async () => {
 
 after(async () => {
   rmSync(cwd, { recursive: true, force: true });
-  rmSync(join(import.meta.dirname, `source-unguarded-${process.pid}.ts`), { force: true });
+  for (const name of [`source-unguarded-${process.pid}.ts`, `source-no-db-${process.pid}.ts`, `source-people-${process.pid}.ts`]) {
+    rmSync(join(import.meta.dirname, name), { force: true });
+  }
   await client?.end();
   if (admin) {
     await admin.query(`drop database if exists ${database} with (force)`);
@@ -103,6 +113,59 @@ describe("kernel-source --scheduled", { skip: base ? false : "TEST_DATABASE_URL 
       assert.equal(r.status, 0, r.out);
       const [row] = (await client.query("select trigger, actor_type from core.run")).rows;
       assert.deepEqual(row, { trigger: "cli", actor_type: "human" }, "removing the ternary ignores --scheduled");
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
+  });
+
+  it("names host and database before the run, and never the password", async () => {
+    const expectedHost = new URL(url).hostname;
+    const r = await run(baseArgs);
+    assert.equal(r.status, 0, r.out);
+    const first = r.out.trim().split("\n")[0] ?? "";
+    assert.equal(first, `database: ${expectedHost} ${database}`);
+    assert.equal(r.out.includes("s3cret"), false);
+    assert.match(url, /./); // url is set; credentials must not leak into out
+    const user = new URL(url).username;
+    if (user) assert.equal(r.out.includes(user), false);
+  });
+
+  it("without namedDatabase, the first line is the run", async () => {
+    const source = readFileSync(command, "utf8");
+    assert.equal(source.split(databaseGuard).length, 2, "namedDatabase is the one guard");
+    const unguarded = join(import.meta.dirname, `source-no-db-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(databaseGuard, ""));
+    try {
+      const r = await run(baseArgs, { file: unguarded });
+      assert.equal(r.status, 0, r.out);
+      assert.match((r.out.trim().split("\n")[0] ?? ""), /^run: /);
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
+  });
+
+  it("with --scheduled, keeps accounts and omits person identifiers; without it, they print", async () => {
+    const hand = await run(baseArgs);
+    assert.equal(hand.status, 0, hand.out);
+    assert.match(hand.out, /protected accounts read:/);
+    assert.match(hand.out, /@open\.example\.com/);
+
+    await client.query("truncate core.run cascade");
+    const scheduled = await run([...baseArgs, "--scheduled"]);
+    assert.equal(scheduled.status, 0, scheduled.out);
+    assert.match(scheduled.out, /protected accounts read:/);
+    assert.equal(/@open\.example\.com/.test(scheduled.out), false, scheduled.out);
+  });
+
+  it("the scheduled silence is peopleDetail: without it, --scheduled still prints person identifiers", async () => {
+    const source = readFileSync(command, "utf8");
+    assert.equal(source.split(peopleGuard).length, 2, "peopleDetail is the one guard");
+    const unguarded = join(import.meta.dirname, `source-people-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(peopleGuard, unguardedPeople));
+    try {
+      const r = await run([...baseArgs, "--scheduled"], { file: unguarded });
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /@open\.example\.com/, "removing peopleDetail leaks person lines under --scheduled");
     } finally {
       rmSync(unguarded, { force: true });
     }

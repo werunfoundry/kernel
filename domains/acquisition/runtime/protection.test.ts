@@ -138,13 +138,14 @@ describe("customers: counted, acknowledged, never matched (0034)", () => {
     assert.deepEqual(p.uncovered, []);
   });
 
-  it("stops on a customer with no key on any row that nobody acknowledged, naming it", async () => {
+  it("stops on a customer with no key on any row that nobody acknowledged, naming it, and keeps the rows it read", async () => {
     const r = await readProtection(
       source([account({ domain: "a.example.com", customer: "cust-a" }), account({ customer: "cust-z", name: "Zed" }), account({ customer: "cust-z" })]),
       { maxAgeMinutes: 60, now: NOW },
       ctx,
     );
     assert.ok(!r.ok && /1 protected customer has no key on any row/.test(r.stop) && /cust-z \(Zed\), 2 rows/.test(r.stop), JSON.stringify(r));
+    assert.deepEqual([r.rows, r.accounts], [3, 2]);
   });
 
   it("goes on past an acknowledged uncovered customer, and reports it", async () => {

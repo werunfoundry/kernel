@@ -15,6 +15,23 @@ export interface Connection {
   end(): Promise<void>;
 }
 
+/**
+ * Host and database name only — never user, password, port or the raw URL.
+ * Commands print this before they connect, so a refusal names which base it
+ * spoke to.
+ */
+export function namedDatabase(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname;
+    const name = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+    if (!host || !name) return "database: the connection string names no host or database";
+    return `database: ${host} ${name}`;
+  } catch {
+    return "database: the connection string could not be named";
+  }
+}
+
 export async function connect(url: string, root: string, who = "this command"): Promise<Connection> {
   let pg: {
     Client: new (config: { connectionString: string }) => {

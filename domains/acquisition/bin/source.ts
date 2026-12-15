@@ -24,7 +24,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import type { Looked } from "../runtime/source.js";
 import { source } from "../runtime/source.js";
@@ -70,6 +70,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "source");
   } catch (error) {
     console.log(`source: cannot reach the database — ${(error as Error).message}`);
@@ -100,9 +101,12 @@ async function main(): Promise<number> {
       return 1;
     }
 
-    const list = (title: string, these: Looked[]) => {
+    // Scheduled runs keep accounts and counts; person lines stay at the terminal.
+    const peopleDetail = !flag("scheduled");
+    const list = (title: string, these: Looked[], people = false) => {
       if (these.length === 0) return;
       console.log(`    ${title}: ${these.length}`);
+      if (people && !peopleDetail) return;
       for (const l of these) console.log(`      - ${who(l)}: ${l.detail}`);
     };
     const by = (pass: Looked["pass"], outcome: Looked["outcome"]) => report.looked.filter((l) => l.pass === pass && l.outcome === outcome);
@@ -141,19 +145,21 @@ async function main(): Promise<number> {
     const protectedBefore = by("person", "protected").filter((l) => /not completed/.test(l.detail));
     const protectedAfter = by("person", "protected").filter((l) => !/not completed/.test(l.detail));
     console.log(`  before paying — excluded: ${report.avoidedBeforeCompletion}, each one completion spared`);
-    list("duplicate", by("person", "duplicate"));
-    list("protected", protectedBefore);
+    list("duplicate", by("person", "duplicate"), true);
+    list("protected", protectedBefore, true);
     const personPass = [...protectedAfter, ...by("person", "off_target"), ...by("person", "known_to_crm"), ...by("person", "opted_out")];
     console.log(`  person pass, after completion — excluded: ${personPass.length}; already paid for, see below`);
-    list("protected", protectedAfter);
-    list("off_target", by("person", "off_target"));
-    list("known_to_crm", by("person", "known_to_crm"));
-    list("opted_out", by("person", "opted_out"));
-    for (const o of ["incomplete", "unreachable", "not_reached", "simulated"] as const) list(o, by("person", o));
+    list("protected", protectedAfter, true);
+    list("off_target", by("person", "off_target"), true);
+    list("known_to_crm", by("person", "known_to_crm"), true);
+    list("opted_out", by("person", "opted_out"), true);
+    for (const o of ["incomplete", "unreachable", "not_reached", "simulated"] as const) list(o, by("person", o), true);
     console.log(`  ${report.dryRun ? "would keep" : "kept"}: ${kept.length}`);
-    for (const l of kept) {
-      const said = l.said?.map((s) => `${s.key.value} ${s.status}`).join(", ");
-      console.log(`    + ${who(l)}${said ? ` (${said})` : ""}`);
+    if (peopleDetail) {
+      for (const l of kept) {
+        const said = l.said?.map((s) => `${s.key.value} ${s.status}`).join(", ");
+        console.log(`    + ${who(l)}${said ? ` (${said})` : ""}`);
+      }
     }
     console.log(`  spent: ${money(report.spent)}`);
     console.log(`  of which on people then excluded: ${money(report.spentOnExcludedPeople)}`);

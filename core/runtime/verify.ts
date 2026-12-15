@@ -29,7 +29,7 @@ import { loadTruths } from "../manifest/load.js";
 import { measurability } from "../manifest/measure.js";
 import { boot } from "./boot.js";
 import type { Connection } from "./connect.js";
-import { connect } from "./connect.js";
+import { connect, namedDatabase } from "./connect.js";
 import type { OpenRun } from "./run.js";
 import { openRun } from "./run.js";
 
@@ -129,6 +129,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
 
   let connection: Connection;
   try {
+    say(namedDatabase(url));
     connection = await connect(url, options.root, "verify");
   } catch (error) {
     say(`\nrun: cannot reach the database — ${(error as Error).message}`);

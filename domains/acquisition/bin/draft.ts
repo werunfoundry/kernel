@@ -22,7 +22,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import { draftFromList } from "../runtime/send.js";
 
@@ -64,6 +64,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "draft");
   } catch (error) {
     console.log(`draft: cannot reach the database — ${(error as Error).message}`);
@@ -89,17 +90,23 @@ async function main(): Promise<number> {
       return 1;
     }
 
+    // Scheduled runs keep counts; person lines stay at the terminal.
+    const peopleDetail = !flag("scheduled");
     console.log(`run: ${report.runId} — ${report.dryRun ? "dry run" : "live"} — ${report.status}`);
     if (report.stoppedBy) console.log(`  stopped: ${report.stoppedBy}`);
     console.log(`  drafted: ${report.drafted.length}`);
-    for (const d of report.drafted) {
-      console.log(`    + ${d.personId}${d.draftId ? ` → ${d.draftId}` : ""} (${d.outcome})`);
+    if (peopleDetail) {
+      for (const d of report.drafted) {
+        console.log(`    + ${d.personId}${d.draftId ? ` → ${d.draftId}` : ""} (${d.outcome})`);
+      }
     }
     if (report.skipped.length > 0) {
       console.log(`  skipped: ${report.skipped.length}`);
-      for (const s of report.skipped) {
-        const who = s.member.personId ?? s.member.companyId ?? "?";
-        console.log(`    - ${who}: ${s.reason}`);
+      if (peopleDetail) {
+        for (const s of report.skipped) {
+          const who = s.member.personId ?? s.member.companyId ?? "?";
+          console.log(`    - ${who}: ${s.reason}`);
+        }
       }
     }
     return report.status === "succeeded" ? 0 : 1;

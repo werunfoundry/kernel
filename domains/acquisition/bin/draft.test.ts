@@ -110,6 +110,48 @@ describe("kernel-draft", { skip: base ? false : "TEST_DATABASE_URL is not set" }
     assert.deepEqual(row, { trigger: "cron", actor_type: "system", dry_run: false });
   });
 
+  it("with --scheduled, keeps counts and omits person ids; without it, they print", async () => {
+    const { experimentId, templateId } = await seed();
+    const args = ["--list", "the-list", "--experiment", experimentId, "--template", templateId, "--autonomy-after", "5"];
+    const hand = await run(args);
+    assert.equal(hand.status, 0, hand.out);
+    assert.match(hand.out, /drafted: 1/);
+    assert.match(hand.out, /would_propose/);
+    const personId = (await one("select id::text as id from relations.person")).id as string;
+    assert.match(hand.out, new RegExp(personId));
+
+    // Only the draft runs — truncate cascade would drop the sealed list.
+    await client.query("delete from core.run where process_key = 'acquisition.draft'");
+    const scheduled = await run([...args, "--scheduled"]);
+    assert.equal(scheduled.status, 0, scheduled.out);
+    assert.match(scheduled.out, /drafted: 1/);
+    assert.equal(scheduled.out.includes(personId), false, scheduled.out);
+  });
+
+  it("the scheduled silence is peopleDetail: without it, --scheduled still prints person ids", async () => {
+    const { experimentId, templateId } = await seed();
+    const source = readFileSync(command, "utf8");
+    const peopleGuard = "const peopleDetail = !flag(\"scheduled\");";
+    assert.equal(source.split(peopleGuard).length, 2, "peopleDetail is the one guard");
+    const unguarded = join(import.meta.dirname, `draft-people-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(peopleGuard, "const peopleDetail = true;"));
+    try {
+      const personId = (await one("select id::text as id from relations.person")).id as string;
+      const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), unguarded, "--list", "the-list", "--experiment", experimentId, "--template", templateId, "--autonomy-after", "5", "--scheduled"], {
+        cwd,
+        env: { ...process.env, DATABASE_URL: url, KERNEL_FINGERPRINT_T1: SECRET },
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+      assert.equal(status, 0, out);
+      assert.match(out, new RegExp(personId), "removing peopleDetail leaks person lines under --scheduled");
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
+  });
+
   it("refuses before a run when a required flag is missing", async () => {
     const r = await run(["--list", "the-list"]);
     assert.equal(r.status, 1, r.out);

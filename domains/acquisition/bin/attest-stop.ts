@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import type { Attested } from "../runtime/attest.js";
 import { attestStop } from "../runtime/attest.js";
@@ -68,6 +68,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
+  console.log(namedDatabase(url));
   const connection = await connect(url, root, "attest-stop");
   try {
     const r = await attestStop({ db: connection.db, registry: booted.registry }, { enrolmentId, by, attested, trigger: "cli" });

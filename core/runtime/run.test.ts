@@ -20,8 +20,8 @@ import { eq } from "drizzle-orm";
 import { Client } from "pg";
 
 import { run as runTable } from "../db/schema.js";
-import type { Database } from "./run.js";
-import { openRun, withRun } from "./run.js";
+import type { Database, Finish } from "./run.js";
+import { isRunSummary, openRun, withRun } from "./run.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const migrations = join(import.meta.dirname, "../db/migrations");
@@ -113,6 +113,61 @@ describe("the run recorder", { skip: url ? false : "TEST_DATABASE_URL is not set
     const row = await read(open.id);
     assert.equal(row?.status, "succeeded");
     assert.equal(row?.error, null);
+  });
+
+  it("stores a summary of numbers, including nested counts like companyPass.examined", async () => {
+    const open = await openRun(db, {
+      processKey: "test.summary.ok",
+      trigger: "cron",
+      actor: { type: "system" },
+      dryRun: false,
+    });
+    const summary = { candidates: 10, kept: 3, companyPass: { examined: 5, kept: 2 } };
+    await open.finish({ status: "succeeded", summary });
+
+    const row = await read(open.id);
+    assert.equal(row?.status, "succeeded");
+    assert.deepEqual(row?.summary, summary);
+  });
+
+  it("refuses a summary that is not an object of numbers, and writes nothing", async () => {
+    const open = await openRun(db, {
+      processKey: "test.summary.refuse",
+      trigger: "cli",
+      actor: { type: "system" },
+      dryRun: false,
+    });
+    // A string leaf is what would let a key leave through get_run (0091).
+    const bad = { candidates: 10, address: "someone@example.com" } as unknown as Finish["summary"];
+    await assert.rejects(
+      open.finish({ status: "succeeded", summary: bad }),
+      /Finish\.summary must be an object of numbers, recursively/,
+    );
+
+    const row = await read(open.id);
+    assert.equal(row?.status, "running");
+    assert.equal(row?.finishedAt, null);
+    assert.equal(row?.summary, null);
+  });
+});
+
+describe("isRunSummary — counts only by construction", () => {
+  it("accepts nested objects of finite numbers", () => {
+    assert.equal(isRunSummary({ candidates: 1, companyPass: { examined: 2 } }), true);
+    assert.equal(isRunSummary({}), true);
+  });
+
+  it("refuses a string leaf, an array, a boolean, NaN, and a non-object root", () => {
+    // Contre-témoin: without the recursive number check these would pass a
+    // bare `typeof === "object"` gate and land in the column get_run returns.
+    assert.equal(isRunSummary({ address: "someone@example.com" }), false);
+    assert.equal(isRunSummary({ companyPass: { examined: "5" } }), false);
+    assert.equal(isRunSummary({ kept: [1, 2] }), false);
+    assert.equal(isRunSummary({ ok: true }), false);
+    assert.equal(isRunSummary({ n: Number.NaN }), false);
+    assert.equal(isRunSummary([]), false);
+    assert.equal(isRunSummary(null), false);
+    assert.equal(isRunSummary(3), false);
   });
 });
 

@@ -29,6 +29,13 @@
       "when": 1792125292632,
       "tag": "0003_event_and_decision_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797327218389,
+      "tag": "0004_common_gladiator",
+      "breakpoints": true
     }
   ]
 }

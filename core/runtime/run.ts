@@ -46,10 +46,33 @@ export interface OpenRunInput {
   signal?: AbortSignal;
 }
 
+/**
+ * Counts only (0091): a JSON object whose values are finite numbers, or
+ * nested objects of the same shape — so `companyPass.examined` stays
+ * expressible. Constraining the type is not reading the content.
+ */
+export type RunSummary = { [key: string]: number | RunSummary };
+
 export interface Finish {
   status: Outcome;
   /** Short and human. The detail belongs in logs, not in a column. */
   error?: string;
+  /**
+   * Optional counts the caller already computed (0091). Omitted stays null.
+   * Refused at write when the value is not a `RunSummary`.
+   */
+  summary?: RunSummary;
+}
+
+/** True when `value` is an object of finite numbers, recursively. */
+export function isRunSummary(value: unknown): value is RunSummary {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  for (const entry of Object.values(value as Record<string, unknown>)) {
+    if (typeof entry === "number" && Number.isFinite(entry)) continue;
+    if (isRunSummary(entry)) continue;
+    return false;
+  }
+  return true;
 }
 
 export interface OpenRun {
@@ -104,6 +127,11 @@ export async function openRun(db: Database, input: OpenRunInput): Promise<OpenRu
       // Finishing twice is a bug in the caller, and not a reason to overwrite
       // the first outcome — which is the one that was true.
       if (finished) return;
+      if (outcome.summary !== undefined && !isRunSummary(outcome.summary)) {
+        // Refuse before the write: a non-counts summary is not stored and then
+        // deplored (0091). The run stays `running` so a caller can finish again.
+        throw new Error("Finish.summary must be an object of numbers, recursively");
+      }
       finished = true;
       await db
         .update(runTable)
@@ -111,6 +139,7 @@ export async function openRun(db: Database, input: OpenRunInput): Promise<OpenRu
           status: outcome.status,
           finishedAt: new Date(),
           error: outcome.error ?? null,
+          summary: outcome.summary ?? null,
         })
         .where(eq(runTable.id, row.id));
     },

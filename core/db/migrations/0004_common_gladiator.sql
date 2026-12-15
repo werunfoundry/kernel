@@ -1,0 +1,1 @@
+ALTER TABLE "core"."run" ADD COLUMN "summary" jsonb;

@@ -9,6 +9,10 @@
 >
 > Completed by [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md):
 > a surface that is not a terminal keeps the two moments, each at its time.
+>
+> Superseded in part by [0092](0092-constituting-a-list-is-not-a-persons-act.md):
+> constituting a list is no longer a person's act at a terminal; provenance
+> and the non-filter stand, and ownership of the selection moves to approval.
 
 Completes [0036](0036-a-state-is-declared-and-kept.md),
 [0037](0037-a-list-is-frozen-and-is-not-a-permission.md) and

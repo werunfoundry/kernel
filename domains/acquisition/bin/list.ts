@@ -27,7 +27,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import type { Selection } from "../runtime/list.js";
 import { constituteSelection, existingList, selectFromLines, selectFromRun } from "../runtime/list.js";
@@ -72,6 +72,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "list");
   } catch (error) {
     console.log(`list: cannot reach the database — ${(error as Error).message}`);

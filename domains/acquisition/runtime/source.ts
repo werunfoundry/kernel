@@ -350,7 +350,11 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
     // never written by a run.
     const acknowledged = await readAcknowledged(deps.db);
     const read = await readProtection(targets, { maxAgeMinutes: request.protectedMaxAgeMinutes, now: now(), acknowledged }, ctx);
-    if (!read.ok) throw new Stop(read.stop);
+    if (!read.ok) {
+      report.protectedAccounts = read.accounts;
+      report.protectedRows = read.rows;
+      throw new Stop(read.stop);
+    }
     const protection = read.protection;
     hitsOf = protection.hits;
     report.protectedAccounts = protection.accounts;

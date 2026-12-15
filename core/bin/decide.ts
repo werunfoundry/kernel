@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { connect } from "../runtime/connect.js";
+import { connect, namedDatabase } from "../runtime/connect.js";
 import { checkReadings, findExperiment, listDecisions, recordDecision } from "../runtime/decision.js";
 
 const args = process.argv.slice(2);
@@ -76,6 +76,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "decide");
   } catch (error) {
     console.log(`decide: cannot reach the database — ${(error as Error).message}`);

@@ -29,6 +29,8 @@ const template = join(import.meta.dirname, "../../../template");
 const command = join(import.meta.dirname, "enrol.ts");
 const guard = 'trigger: flag("scheduled") ? "cron" : "cli",\n        actor: { type: flag("scheduled") ? "system" : "human" },';
 const unguardedAttribution = 'trigger: "cli",\n        actor: { type: "human" },';
+const peopleGuard = "const peopleDetail = !flag(\"scheduled\");";
+const unguardedPeople = "const peopleDetail = true;";
 let admin: Client;
 let client: Client;
 let db: Database;
@@ -137,6 +139,39 @@ describe("kernel-enrol --scheduled", { skip: base ? false : "TEST_DATABASE_URL i
       assert.equal(r.status, 0, r.out);
       const [row] = (await client.query("select trigger, actor_type from core.run where process_key = 'acquisition.enrol.welcome'")).rows;
       assert.deepEqual(row, { trigger: "cli", actor_type: "human" }, "removing the ternary ignores --scheduled");
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
+  });
+
+  it("with --scheduled, keeps accounts and omits person identifiers; without it, they print", async () => {
+    const { experimentId } = await seed();
+    const args = ["--sequence", "welcome", "--channel", "email", "--max-age", "60", "--list", "the-list", "--experiment", experimentId, "--solicited"];
+    const hand = await run(args);
+    assert.equal(hand.status, 0, hand.out);
+    assert.match(hand.out, /protected accounts read:/);
+    assert.match(hand.out, /ada@open\.example\.com/);
+
+    await client.query("delete from core.run where process_key = 'acquisition.enrol.welcome'");
+    const scheduled = await run([...args, "--scheduled"]);
+    assert.equal(scheduled.status, 0, scheduled.out);
+    assert.match(scheduled.out, /protected accounts read:/);
+    assert.equal(/ada@open\.example\.com/.test(scheduled.out), false, scheduled.out);
+  });
+
+  it("the scheduled silence is peopleDetail: without it, --scheduled still prints person identifiers", async () => {
+    const { experimentId } = await seed();
+    const source = readFileSync(command, "utf8");
+    assert.equal(source.split(peopleGuard).length, 2, "peopleDetail is the one guard");
+    const unguarded = join(import.meta.dirname, `enrol-people-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(peopleGuard, unguardedPeople));
+    try {
+      const r = await run(
+        ["--sequence", "welcome", "--channel", "email", "--max-age", "60", "--list", "the-list", "--experiment", experimentId, "--solicited", "--scheduled"],
+        { file: unguarded },
+      );
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /ada@open\.example\.com/, "removing peopleDetail leaks person lines under --scheduled");
     } finally {
       rmSync(unguarded, { force: true });
     }

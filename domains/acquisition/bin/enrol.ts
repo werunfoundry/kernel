@@ -44,7 +44,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import { readDeclaration, type Sequencer } from "../contracts/sequencer.js";
 import { CannotSuspend, CONTRACTS, enrol } from "../runtime/enrol.js";
@@ -101,6 +101,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "enrol");
   } catch (error) {
     console.log(`enrol: cannot reach the database — ${(error as Error).message}`);
@@ -145,6 +146,8 @@ async function main(): Promise<number> {
     const shown = (p: { keys: { kind: string; value: string }[] }) => p.keys.find((k) => k.kind === "email")?.value ?? p.keys[0]?.value;
     const keyOf = (s: { person?: { keys: { kind: string; value: string }[] }; company: { domain?: string; name?: string } }) =>
       (s.person ? shown(s.person) : undefined) ?? s.company.domain ?? s.company.name ?? "?";
+    // Scheduled runs keep accounts and counts; person lines stay at the terminal.
+    const peopleDetail = !flag("scheduled");
     console.log(`run: ${report.runId} — ${report.dryRun ? "dry run" : "live"} — ${report.status}`);
     if (report.stoppedBy) console.log(`  stopped: ${report.stoppedBy}`);
     console.log(`  protected accounts read: ${report.protectedAccounts} distinct, from ${report.protectedRows} rows`);
@@ -184,17 +187,17 @@ async function main(): Promise<number> {
     console.log(`  way out: ${w.written} ${would}written and read back at the provider, ${w.cut} ${would}cut by the instance (decision 0067)`);
     for (const a of w.absent) console.log(`  ! ${a.people} ${a.people === 1 ? "person" : "people"} ${would}enrolled without a way out: ${a.why}`);
     console.log(`  ${report.dryRun ? "would enrol" : "enrolled"}: ${report.enrolled.length}`);
-    for (const e of report.enrolled) console.log(`    + ${shown(e.person)} (${e.state})`);
+    if (peopleDetail) for (const e of report.enrolled) console.log(`    + ${shown(e.person)} (${e.state})`);
     if (report.reconciled.length > 0) {
       console.log(`  reconciled, enrolled by an earlier run that stopped before recording it: ${report.reconciled.length}`);
-      for (const e of report.reconciled) console.log(`    = ${shown(e.person)} (${e.state})`);
+      if (peopleDetail) for (const e of report.reconciled) console.log(`    = ${shown(e.person)} (${e.state})`);
     }
     const reasons = ["protected", "unreadable_key", "opted_out", "suspended", "not_drafted", "refused", "capped", "capacity", "duplicate", "unreachable"] as const;
     for (const reason of reasons) {
       const these = report.skipped.filter((s) => s.reason === reason);
       if (these.length === 0) continue;
       console.log(`  skipped, ${reason}: ${these.length}`);
-      for (const s of these) console.log(`    - ${keyOf(s)}: ${s.detail}`);
+      if (peopleDetail) for (const s of these) console.log(`    - ${keyOf(s)}: ${s.detail}`);
     }
     if (!report.recorded) console.log("  ! the run row could not be closed; this output is the only record of the run");
     return report.status === "succeeded" && report.recorded ? 0 : 1;

@@ -27,7 +27,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import type { Named } from "../runtime/acknowledge.js";
 import { acknowledge, listAcknowledged, withdraw } from "../runtime/acknowledge.js";
@@ -81,6 +81,7 @@ async function main(): Promise<number> {
 
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "acknowledge");
   } catch (error) {
     console.log(`acknowledge: cannot reach the database — ${(error as Error).message}`);

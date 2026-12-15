@@ -19,7 +19,7 @@ import { sql } from "drizzle-orm";
 
 import { loadDomain, readDocument } from "../manifest/load.js";
 import type { DomainManifest, ValidationIssue } from "../manifest/types.js";
-import { connect } from "./connect.js";
+import { connect, namedDatabase } from "./connect.js";
 import type { Database } from "./run.js";
 import { resolvePackage } from "./resolve.js";
 
@@ -143,6 +143,7 @@ export async function migrate(options: MigrateOptions): Promise<number> {
 
   let connection;
   try {
+    say(namedDatabase(options.url));
     connection = await connect(options.url, options.root, "migrate");
   } catch (error) {
     say(`migrate: cannot reach the database — ${(error as Error).message}`);

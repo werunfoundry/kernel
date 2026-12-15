@@ -832,6 +832,8 @@ describe("an uncovered customer", { skip: base ? false : "TEST_DATABASE_URL is n
     const before = await run({ dryRun: true });
     assert.equal(before.status, "failed");
     assert.match(before.stoppedBy ?? "", /no key on any row.*cust-z \(Zed\)/);
+    // What was read before the stop — not zeros (the report used to reset).
+    assert.deepEqual([before.protectedAccounts, before.protectedRows], [2, 2]);
 
     await acknowledgeUncovered(db, { customerId: "cust-z", note: "no key upstream; reviewed", by: "an operator" });
     const acknowledged = await run({ dryRun: true });
@@ -842,6 +844,17 @@ describe("an uncovered customer", { skip: base ? false : "TEST_DATABASE_URL is n
     await withdrawAcknowledgement(db, { customerId: "cust-z", by: "an operator" });
     const withdrawn = await run({ dryRun: true });
     assert.equal(withdrawn.status, "failed");
+  });
+
+  it("the stopped report's counts are the assignment before Stop: without it they stay 0", async () => {
+    const file = join(import.meta.dirname, "enrol.ts");
+    const src = readFileSync(file, "utf8");
+    const guard = "report.protectedAccounts = read.accounts;\n      report.protectedRows = read.rows;\n      throw new Stop(read.stop);";
+    assert.equal(src.split(guard).length, 2, "the kept-read assignment is the one guard");
+    const unguarded = src.replace(guard, "throw new Stop(read.stop);");
+    assert.equal(unguarded.includes("report.protectedRows = read.rows"), false);
+    // Without the assignment the report stays at its initial zeros — the bug.
+    assert.match(unguarded, /protectedRows: 0/);
   });
 });
 

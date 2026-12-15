@@ -152,16 +152,23 @@ export async function readProtection(
     acknowledged?: ReadonlySet<string>;
   },
   ctx: CallContext,
-): Promise<{ ok: true; protection: Protection } | { ok: false; stop: string }> {
-  const stop = (why: string) => ({ ok: false as const, stop: `protection unavailable: ${why}` });
+): Promise<{ ok: true; protection: Protection } | { ok: false; stop: string; rows: number; accounts: number }> {
+  // Early refusals have read nothing. After paging starts, a stop still
+  // carries what was read — a report that prints zeros after 562 rows lies.
+  const fail = (why: string, rowsRead = 0, accountsRead = 0) => ({
+    ok: false as const,
+    stop: `protection unavailable: ${why}`,
+    rows: rowsRead,
+    accounts: accountsRead,
+  });
 
   const fresh = await targets.freshness("protected", ctx);
-  if (!fresh.ok) return stop(`the protected set's age could not be read (${fresh.error.code}: ${fresh.error.message})`);
+  if (!fresh.ok) return fail(`the protected set's age could not be read (${fresh.error.code}: ${fresh.error.message})`);
   const asOf = Date.parse(fresh.value.asOf);
-  if (Number.isNaN(asOf)) return stop(`the protected set says it is from "${fresh.value.asOf}", which is not a time`);
+  if (Number.isNaN(asOf)) return fail(`the protected set says it is from "${fresh.value.asOf}", which is not a time`);
   const ageMinutes = (limits.now.getTime() - asOf) / 60_000;
   if (ageMinutes > limits.maxAgeMinutes) {
-    return stop(`the protected set is ${Math.round(ageMinutes)} minutes old, older than the ${limits.maxAgeMinutes} allowed`);
+    return fail(`the protected set is ${Math.round(ageMinutes)} minutes old, older than the ${limits.maxAgeMinutes} allowed`);
   }
 
   const domains = new Set<string>();
@@ -187,16 +194,21 @@ export async function readProtection(
   const idsWithAnotherKey = new Set<string>();
   /** Per customer: whether a row carries a key, how many rows, a name to say. */
   const customers = new Map<string, { keyed: boolean; rows: number; unkeyed: number; name?: string }>();
+  const accountsSoFar = () => customers.size + new Set([...parent.keys()].map(find)).size;
   let cursor: string | undefined;
   do {
     const page = await targets.protectedAccounts({ ...(cursor ? { cursor } : {}) }, ctx);
-    if (!page.ok) return stop(`the protected set could not be read to its last page (${page.error.code}: ${page.error.message})`);
+    if (!page.ok) return fail(`the protected set could not be read to its last page (${page.error.code}: ${page.error.message})`, rows, accountsSoFar());
     for (const account of page.value.items as ProtectedAccount[]) {
       // A blank domain is no domain. One that is not blank must name a host,
       // or the set is not what it says it protects: the run stops (0044).
       const host = account.domain?.trim() ? domainOf(account.domain) : "";
       if (account.domain?.trim() && !isHost(host)) {
-        return stop(`a protected row's domain is not a host: "${account.domain}"${account.customerId ? ` (customer ${account.customerId})` : ""}`);
+        return fail(
+          `a protected row's domain is not a host: "${account.domain}"${account.customerId ? ` (customer ${account.customerId})` : ""}`,
+          rows,
+          accountsSoFar(),
+        );
       }
       const networked = (account.identity?.keys ?? [])
         .filter((k) => k.kind !== "domain" && k.network && k.value.trim() !== "")
@@ -214,7 +226,11 @@ export async function readProtection(
       } else if (!keyed) {
         // No key and no customer to say whose it is: nothing can be matched
         // against it, and nobody can acknowledge it.
-        return stop("a protected account has neither a domain, a company id nor an identifier, and names no customer, so nothing could be matched against it");
+        return fail(
+          "a protected account has neither a domain, a company id nor an identifier, and names no customer, so nothing could be matched against it",
+          rows,
+          accountsSoFar(),
+        );
       }
       if (!keyed) continue;
       if (account.externalId && (host || networked.length > 0)) idsWithAnotherKey.add(account.externalId);
@@ -230,7 +246,7 @@ export async function readProtection(
     }
     cursor = page.value.nextCursor;
     if (cursor !== undefined) {
-      if (seenCursors.has(cursor)) return stop("the protected set's pages loop");
+      if (seenCursors.has(cursor)) return fail("the protected set's pages loop", rows, accountsSoFar());
       seenCursors.add(cursor);
     }
   } while (cursor !== undefined);
@@ -239,11 +255,13 @@ export async function readProtection(
   const unknown = uncovered.filter((u) => !limits.acknowledged?.has(u.customerId));
   if (unknown.length > 0) {
     const named = unknown.map((u) => `${u.customerId}${u.name ? ` (${u.name})` : ""}, ${u.rows} row${u.rows === 1 ? "" : "s"}`).join("; ");
-    return stop(
+    return fail(
       `${unknown.length} protected customer${unknown.length === 1 ? " has" : "s have"} no key on any row, so nothing protects ${unknown.length === 1 ? "it" : "them"}, and nobody has acknowledged ${unknown.length === 1 ? "it" : "them"} as uncovered: ${named}`,
+      rows,
+      accountsSoFar(),
     );
   }
-  const accounts = customers.size + new Set([...parent.keys()].map(find)).size;
+  const accounts = accountsSoFar();
 
   /** The protected domain a host falls under — itself or an ancestor — if any (0044). */
   const protectedHost = (host: string) => (isHost(host) ? ancestry(host).find((a) => domains.has(a)) : undefined);

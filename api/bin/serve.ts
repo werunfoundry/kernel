@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import { createApi, MIN_TOKEN } from "../server.js";
 
@@ -41,6 +41,7 @@ async function main(): Promise<number> {
     console.log("api: DATABASE_URL is not set.");
     return 1;
   }
+  console.log(namedDatabase(url));
   const connection = await connect(url, root, "api");
   const host = process.env.KERNEL_API_HOST ?? "127.0.0.1";
   const server = createServer(createApi({ db: connection.db, fingerprints: booted.fingerprints, domains: booted.domains, token }));

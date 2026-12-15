@@ -29,7 +29,7 @@ import { createInterface } from "node:readline/promises";
 import { and, eq, inArray } from "drizzle-orm";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
-import { connect } from "@werunfoundry/core/runtime/connect";
+import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 import { person } from "@werunfoundry/relations/db/schema";
 import { namePerson } from "@werunfoundry/relations/runtime/record";
 import { readMoment } from "@werunfoundry/relations/runtime/relationship";
@@ -81,6 +81,7 @@ async function main(): Promise<number> {
   }
   let connection;
   try {
+    console.log(namedDatabase(url));
     connection = await connect(url, root, "opt-out");
   } catch (error) {
     console.log(`opt-out: cannot reach the database — ${(error as Error).message}`);

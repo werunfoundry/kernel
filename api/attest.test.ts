@@ -17,7 +17,8 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-type Keys = { publicKey: CryptoKey; privateKey: CryptoKey; jwk: JWK };
+type Pair = Awaited<ReturnType<typeof generateKeyPair>>;
+type Keys = Pair & { jwk: JWK };
 
 const SCOPE = "act.read";
 const servers: Server[] = [];
@@ -60,7 +61,7 @@ function listen(jwks: () => { keys: JWK[] }, algs: string[]): Promise<{ origin: 
   });
 }
 
-async function sign(privateKey: CryptoKey, issuer: string, claims: Record<string, unknown>, kid: string, alg = "RS256"): Promise<string> {
+async function sign(privateKey: Pair["privateKey"], issuer: string, claims: Record<string, unknown>, kid: string, alg = "RS256"): Promise<string> {
   const jwt = new SignJWT(claims).setProtectedHeader({ alg, kid }).setIssuer(issuer).setExpirationTime("1h");
   if (typeof claims.aud === "string") jwt.setAudience(claims.aud);
   return jwt.sign(privateKey);

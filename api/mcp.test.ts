@@ -224,7 +224,7 @@ describe("the MCP catch keeps the thrown message on the line only", () => {
           resolve();
         },
       };
-      handler({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}`, "x-vercel-id": "mcp-fail-1" } } as import("node:http").IncomingMessage, res as unknown as import("node:http").ServerResponse);
+      handler({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}`, "x-vercel-id": "mcp-fail-1" } } as unknown as import("node:http").IncomingMessage, res as unknown as import("node:http").ServerResponse);
     });
     try {
       await done;

@@ -11,6 +11,12 @@
  *   naming `human` is refused, and what only a person may do is not here.
  * - **No event in.** Inbound is pulled (0017); nothing here receives a push.
  *
+ * The protected-resource document is the exception to the bearer. It is
+ * served with no token, and only when the host named the four values. It is
+ * not an operation of the contract, so it is not in `routes`: that table is
+ * what the OpenAPI document and the tool table both copy. The path is the
+ * audience's, computed when the surface is built.
+ *
  * A refusal is one line: method, path, status, reason, and a request id.
  * The same id is in the body. The line carries the reason and nothing else —
  * not the token, not a key, not a person's data.
@@ -30,6 +36,9 @@ import { draft, draftState } from "@werunfoundry/acquisition/db/schema";
 import { propose } from "@werunfoundry/acquisition/runtime/draft";
 import { OPT_OUT_AFTER_ERASURE } from "@werunfoundry/relations/runtime/record";
 
+import type { AttestationConfig } from "./attest.js";
+import { resourceOf } from "./protected-resource.js";
+
 export interface ApiDeps {
   db: Database;
   /** What the one reader recognises the register's entries with (0055): boot's. */
@@ -37,6 +46,12 @@ export interface ApiDeps {
   /** The enabled domains, for what they declare — erasure, today. */
   domains: readonly DomainManifest[];
   token: string;
+  /**
+   * When the host names the four values, this surface publishes the
+   * protected-resource document. The entry forwards them. It does not
+   * decide (decision 0090).
+   */
+  attestation?: AttestationConfig;
 }
 
 type Reply = { status: number; body: unknown };
@@ -255,6 +270,20 @@ function refusalReason(reply: Reply): string {
 export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
   if (typeof deps.token !== "string" || deps.token.length < MIN_TOKEN) throw new Error(`the API needs the instance's token, at least ${MIN_TOKEN} characters`);
   const expected = digest(deps.token);
+  // Computed from the audience. A dot in `/.well-known` is a literal, so the
+  // pattern is escaped rather than copied from the `{id}` compiler above.
+  const resource = resourceOf(deps.attestation);
+  const table = resource
+    ? [
+        ...compiled,
+        {
+          method: "get",
+          path: resource.pathname,
+          pattern: new RegExp(`^${resource.pathname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
+          handler: async () => ({ status: 200, body: resource.document }),
+        },
+      ]
+    : compiled;
 
   const send = (res: ServerResponse, reply: Reply) => {
     res.writeHead(reply.status, { "content-type": "application/json" });
@@ -274,12 +303,18 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
     };
 
     void (async () => {
-      const why = tokenRefusal(req.headers.authorization, expected);
-      if (why) return answered(401, { refused: "the instance's token is required" }, why);
-
       const url = new URL(req.url ?? "/", "http://localhost");
       const method = (req.method ?? "GET").toLowerCase();
-      const route = compiled.find((r) => r.method === method && r.pattern.test(url.pathname));
+      const route = table.find((r) => r.method === method && r.pattern.test(url.pathname));
+      // The document is what a client with no token reads. Every other route
+      // still requires the instance bearer, compared before the handler runs.
+      if (resource && route?.path === resource.pathname) {
+        const reply = await route.handler(deps, { params: {}, query: url.searchParams, body: undefined });
+        return answered(reply.status, reply.body, "");
+      }
+
+      const why = tokenRefusal(req.headers.authorization, expected);
+      if (why) return answered(401, { refused: "the instance's token is required" }, why);
       if (!route) return answered(404, { refused: "no such operation" }, "no such operation");
 
       let body: unknown;

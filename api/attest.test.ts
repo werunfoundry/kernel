@@ -12,7 +12,9 @@ import { after, describe, it } from "node:test";
 import { exportJWK, exportSPKI, generateKeyPair, SignJWT, type JWK } from "jose";
 
 import { createAttestation, type AttestationConfig, type VerifiedClaims } from "./attest.js";
-import { createMcp } from "./mcp.js";
+import { createMcp, tools } from "./mcp.js";
+import { protectedResourceOf } from "./protected-resource.js";
+import { createApi } from "./server.js";
 import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
@@ -186,35 +188,108 @@ describe("the configuration", () => {
   });
 });
 
-describe("createMcp calls the verifier", () => {
-  it("reads the keys for a presented token and does not open the reads", async () => {
+describe("the protected resource", () => {
+  const audience = "http://resource.example/mcp";
+
+  it("builds the document and the path from the audience", () => {
+    const published = protectedResourceOf("http://issuer.example", audience, [SCOPE]);
+    assert.equal(published.pathname, "/.well-known/oauth-protected-resource/mcp");
+    assert.equal(published.url, "http://resource.example/.well-known/oauth-protected-resource/mcp");
+    assert.deepEqual(published.document, {
+      resource: audience,
+      authorization_servers: ["http://issuer.example"],
+      scopes_supported: [SCOPE],
+    });
+    assert.equal(JSON.stringify(published.document).includes("jwks"), false);
+  });
+
+  it("serves the document with no token, and still requires one for a read", async () => {
     const signing = await key("k1");
     const host = await listen(() => ({ keys: [signing.jwk] }), ["RS256"]);
-    const jwt = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: "audience" }, "k1");
-    const instance = "t".repeat(40);
-    const handler = createMcp({
-      db: {} as Database,
-      fingerprints: {} as Fingerprinter,
-      domains: [] as DomainManifest[],
-      token: instance,
-      attestation: { issuer: host.origin, jwks: host.jwks, audience: "audience", scopes: [SCOPE] },
+    const attestation: AttestationConfig = { issuer: host.origin, jwks: host.jwks, audience, scopes: [SCOPE] };
+    const api = createServer(
+      createApi({
+        db: {} as Database,
+        fingerprints: {} as Fingerprinter,
+        domains: [] as DomainManifest[],
+        token: "t".repeat(40),
+        attestation,
+      }),
+    );
+    servers.push(api);
+    await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+    const document = await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`);
+    assert.equal(document.status, 200);
+    assert.deepEqual(await document.json(), {
+      resource: audience,
+      authorization_servers: [host.origin],
+      scopes_supported: [SCOPE],
     });
-    const server = createServer(handler);
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const post = (authorization: string) =>
+    const health = await fetch(`${origin}/v1/health`);
+    assert.equal(health.status, 401);
+  });
+
+  it("challenges a request with no token, admits a verified one to the five tools, and refuses a different audience", async () => {
+    const signing = await key("k1");
+    const host = await listen(() => ({ keys: [signing.jwk] }), ["RS256"]);
+    const attestation: AttestationConfig = { issuer: host.origin, jwks: host.jwks, audience, scopes: [SCOPE] };
+    const instance = "t".repeat(40);
+    const mcp = createServer(
+      createMcp({
+        db: {} as Database,
+        fingerprints: {} as Fingerprinter,
+        domains: [] as DomainManifest[],
+        token: instance,
+        attestation,
+      }),
+    );
+    servers.push(mcp);
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(mcp.address() as AddressInfo).port}`;
+    const challenge = `Bearer resource_metadata="http://resource.example/.well-known/oauth-protected-resource/mcp"`;
+    const post = (authorization: string | undefined, method: string) =>
       fetch(origin, {
         method: "POST",
-        headers: { authorization, "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "witness", version: "0" } } }),
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(authorization ? { authorization } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: method === "tools/list" ? {} : { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "witness", version: "0" } } }),
       });
-    const refused = await post(`Bearer ${jwt}`);
-    assert.equal(refused.status, 401);
-    assert.equal(((await refused.json()) as { refused: string }).refused, "the instance's token is required");
-    assert.equal(host.hits.jwks, 1);
-    const opened = await post(`Bearer ${instance}`);
+
+    const bare = await post(undefined, "initialize");
+    assert.equal(bare.status, 401);
+    assert.equal(bare.headers.get("www-authenticate"), challenge);
+    assert.equal(host.hits.jwks, 0);
+
+    const lines: string[] = [];
+    const previous = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    let wrongStatus = 0;
+    try {
+      const other = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: "http://other.example/mcp" }, "k1");
+      const wrong = await post(`Bearer ${other}`, "initialize");
+      wrongStatus = wrong.status;
+    } finally {
+      console.log = previous;
+    }
+    assert.equal(wrongStatus, 401);
+    assert.match(lines.join("\n"), /the audience is not the one named/);
+
+    const jwt = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: audience }, "k1");
+    const listed = await post(`Bearer ${jwt}`, "tools/list");
+    assert.equal(listed.status, 200, await listed.clone().text());
+    const body = (await listed.json()) as { result?: { tools?: { name: string }[] } };
+    const names = (body.result?.tools ?? []).map((tool) => tool.name).sort();
+    assert.deepEqual(names, tools.map((tool) => tool.name).sort());
+    assert.equal(names.includes("approve"), false);
+    assert.equal(names.length, 5);
+
+    const opened = await post(`Bearer ${instance}`, "initialize");
     assert.equal(opened.status, 200);
-    assert.equal(host.hits.jwks, 1);
   });
 });

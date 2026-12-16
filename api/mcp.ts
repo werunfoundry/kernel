@@ -20,6 +20,7 @@ import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
 import type { AttestationConfig } from "./attest.js";
+import { resourceOf } from "./protected-resource.js";
 import { logRefusal, MIN_TOKEN, requestIdOf, routes, tokenRefusal, type ApiDeps } from "./server.js";
 
 export type McpDeps = {
@@ -29,8 +30,8 @@ export type McpDeps = {
   token: string;
   /**
    * When the host names the four values, this surface verifies a presented
-   * token itself. The entry does not (decision 0090). A verified token does
-   * not open the reads: those stay on the instance bearer.
+   * token itself. The entry does not (decision 0090). A verified token opens
+   * the reads. It does not open a write: this surface has no write.
    */
   attestation?: AttestationConfig;
 };
@@ -105,6 +106,8 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
     throw new Error(`the MCP surface needs the instance's token, at least ${MIN_TOKEN} characters`);
   }
   const expected = digest(deps.token);
+  const resource = resourceOf(deps.attestation);
+  const challenge = resource ? `Bearer resource_metadata="${resource.url}"` : undefined;
   toolsAreReads(tools);
   // Loaded on the first presented token, and kept: the key set is remembered
   // for the life of this surface. Absent the four values, `jose` is not loaded.
@@ -121,84 +124,90 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
     const refuse = (status: number, refused: string, reason: string) => {
       logRefusal(req, status, reason, requestId);
       if (res.headersSent) return;
-      res.writeHead(status, { "content-type": "application/json" });
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      // A 401 names the document. A 500 does not: the client is not being asked to authenticate.
+      if (status === 401 && challenge) headers["www-authenticate"] = challenge;
+      res.writeHead(status, headers);
       res.end(JSON.stringify({ refused, requestId }));
     };
+
+    function serve() {
+      const show = (reply: Reply) => {
+        if (reply.status < 400) return asText(reply);
+        const body =
+          typeof reply.body === "object" && reply.body !== null
+            ? { ...(reply.body as Record<string, unknown>), requestId }
+            : { refused: "refused", requestId };
+        const reason = typeof body.refused === "string" ? body.refused : "refused";
+        logRefusal(req, reply.status, reason, requestId);
+        return asText({ status: reply.status, body });
+      };
+
+      void (async () => {
+        const server = new McpServer({ name: "werunfoundry", version: "0.1.0" });
+
+        server.registerTool("health", { description: tools[0]!.description, inputSchema: {} }, async () => show(await invoke(deps, tools[0]!, {})));
+
+        server.registerTool(
+          "list_runs",
+          { description: tools[1]!.description, inputSchema: { processKey: z.string() } },
+          async ({ processKey }) => show(await invoke(deps, tools[1]!, { processKey })),
+        );
+
+        server.registerTool(
+          "get_run",
+          { description: tools[2]!.description, inputSchema: { id: z.string().uuid() } },
+          async ({ id }) => show(await invoke(deps, tools[2]!, { id })),
+        );
+
+        server.registerTool(
+          "list_drafts",
+          {
+            description: tools[3]!.description,
+            inputSchema: { state: z.enum(draftState.enumValues as unknown as [string, ...string[]]) },
+          },
+          async ({ state }) => show(await invoke(deps, tools[3]!, { state })),
+        );
+
+        server.registerTool(
+          "erasure_plan",
+          { description: tools[4]!.description, inputSchema: { id: z.string().uuid() } },
+          async ({ id }) => show(await invoke(deps, tools[4]!, { id })),
+        );
+
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+        res.on("close", () => {
+          void transport.close();
+          void server.close();
+        });
+        await server.connect(transport);
+        await transport.handleRequest(req, res);
+      })().catch((error: unknown) => {
+        // The body stays the generic sentence. The line carries what was thrown.
+        const message = error instanceof Error ? error.message : "the request could not be read";
+        refuse(500, "the MCP surface failed", message);
+      });
+    }
 
     const why = tokenRefusal(req.headers.authorization, expected);
     if (why) {
       const header = req.headers.authorization;
       const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
       // A token in three parts is an attestation, when the host named the four
-      // values. The reads stay closed either way.
+      // values. A verified one opens the same reads the instance bearer opens.
       const verification = deps.attestation && presented.split(".").length === 3 ? verifyPresented(presented) : undefined;
       if (verification) {
         void verification.then(
-          () => refuse(401, "the instance's token is required", why),
-          () => refuse(401, "the instance's token is required", why),
+          () => serve(),
+          (error: unknown) => refuse(401, "the instance's token is required", error instanceof Error ? error.message : why),
         );
         return;
       }
       return refuse(401, "the instance's token is required", why);
     }
-
-    const show = (reply: Reply) => {
-      if (reply.status < 400) return asText(reply);
-      const body =
-        typeof reply.body === "object" && reply.body !== null
-          ? { ...(reply.body as Record<string, unknown>), requestId }
-          : { refused: "refused", requestId };
-      const reason = typeof body.refused === "string" ? body.refused : "refused";
-      logRefusal(req, reply.status, reason, requestId);
-      return asText({ status: reply.status, body });
-    };
-
-    void (async () => {
-      const server = new McpServer({ name: "werunfoundry", version: "0.1.0" });
-
-      server.registerTool("health", { description: tools[0]!.description, inputSchema: {} }, async () => show(await invoke(deps, tools[0]!, {})));
-
-      server.registerTool(
-        "list_runs",
-        { description: tools[1]!.description, inputSchema: { processKey: z.string() } },
-        async ({ processKey }) => show(await invoke(deps, tools[1]!, { processKey })),
-      );
-
-      server.registerTool(
-        "get_run",
-        { description: tools[2]!.description, inputSchema: { id: z.string().uuid() } },
-        async ({ id }) => show(await invoke(deps, tools[2]!, { id })),
-      );
-
-      server.registerTool(
-        "list_drafts",
-        {
-          description: tools[3]!.description,
-          inputSchema: { state: z.enum(draftState.enumValues as unknown as [string, ...string[]]) },
-        },
-        async ({ state }) => show(await invoke(deps, tools[3]!, { state })),
-      );
-
-      server.registerTool(
-        "erasure_plan",
-        { description: tools[4]!.description, inputSchema: { id: z.string().uuid() } },
-        async ({ id }) => show(await invoke(deps, tools[4]!, { id })),
-      );
-
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-      res.on("close", () => {
-        void transport.close();
-        void server.close();
-      });
-      await server.connect(transport);
-      await transport.handleRequest(req, res);
-    })().catch((error: unknown) => {
-      // The body stays the generic sentence. The line carries what was thrown.
-      const message = error instanceof Error ? error.message : "the request could not be read";
-      refuse(500, "the MCP surface failed", message);
-    });
+    serve();
   };
 }

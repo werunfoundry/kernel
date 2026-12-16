@@ -88,6 +88,18 @@ carries the address. Whether that key is inside the attestation is
 [0095](0095-an-attestation-does-not-carry-the-subjects-key.md). This
 decision decides the text.
 
+## Not built yet
+
+On `main` at `4f9448a`, `approve` in
+`domains/acquisition/runtime/draft.ts` takes an omitted subject as the
+row's subject and an omitted body as the row's body, and writes. A call
+that names only the draft approves the row as it stands.
+`editedBeforeApproval` compares that defaulted pair to the row, so an
+omission records false. `approveAsPerson` passes the text only when the
+person corrects; otherwise it passes who, and the row supplies the text.
+The refusal of an omission, the comparison of the named text to the row
+at the lock, and the command passing the text it showed are not built.
+
 ## Rules out
 
 - An approval that names the draft and not the text.

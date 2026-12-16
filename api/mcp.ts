@@ -19,6 +19,7 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
+import type { AttestationConfig } from "./attest.js";
 import { logRefusal, MIN_TOKEN, requestIdOf, routes, tokenRefusal, type ApiDeps } from "./server.js";
 
 export type McpDeps = {
@@ -26,6 +27,12 @@ export type McpDeps = {
   fingerprints: Fingerprinter;
   domains: readonly DomainManifest[];
   token: string;
+  /**
+   * When the host names the four values, this surface verifies a presented
+   * token itself. The entry does not (decision 0090). A verified token does
+   * not open the reads: those stay on the instance bearer.
+   */
+  attestation?: AttestationConfig;
 };
 
 /** One tool, bound to one route. The method is part of the table so a write cannot hide as a name. */
@@ -99,6 +106,15 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
   }
   const expected = digest(deps.token);
   toolsAreReads(tools);
+  // Loaded on the first presented token, and kept: the key set is remembered
+  // for the life of this surface. Absent the four values, `jose` is not loaded.
+  let attestation: Promise<(token: string) => Promise<unknown>> | undefined;
+  const verifyPresented = (token: string) => {
+    const config = deps.attestation;
+    if (!config) return undefined;
+    attestation ??= import("./attest.js").then((mod) => mod.createAttestation(config));
+    return attestation.then((verify) => verify(token));
+  };
 
   return (req, res) => {
     const requestId = requestIdOf(req);
@@ -110,7 +126,21 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
     };
 
     const why = tokenRefusal(req.headers.authorization, expected);
-    if (why) return refuse(401, "the instance's token is required", why);
+    if (why) {
+      const header = req.headers.authorization;
+      const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+      // A token in three parts is an attestation, when the host named the four
+      // values. The reads stay closed either way.
+      const verification = deps.attestation && presented.split(".").length === 3 ? verifyPresented(presented) : undefined;
+      if (verification) {
+        void verification.then(
+          () => refuse(401, "the instance's token is required", why),
+          () => refuse(401, "the instance's token is required", why),
+        );
+        return;
+      }
+      return refuse(401, "the instance's token is required", why);
+    }
 
     const show = (reply: Reply) => {
       if (reply.status < 400) return asText(reply);

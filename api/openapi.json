@@ -22,8 +22,11 @@
       },
       "Refused": {
         "type": "object",
-        "required": ["refused"],
-        "properties": { "refused": { "type": "string" } }
+        "required": ["refused", "requestId"],
+        "properties": {
+          "refused": { "type": "string" },
+          "requestId": { "type": "string", "description": "Joins this refusal to the line written for it. The host's id when the request carried one." }
+        }
       },
       "Run": {
         "type": "object",

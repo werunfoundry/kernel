@@ -108,7 +108,9 @@ describe("createMcp verifies the instance's token itself", () => {
     for (const auth of [null, "x".repeat(40)]) {
       const res = await call(auth);
       assert.equal(res.status, 401, auth === null ? "no token" : "another token");
-      assert.deepEqual(await res.json(), { refused: "the instance's token is required" });
+      const body = (await res.json()) as { refused: string; requestId: string };
+      assert.equal(body.refused, "the instance's token is required");
+      assert.equal(typeof body.requestId, "string");
     }
   });
 
@@ -117,5 +119,125 @@ describe("createMcp verifies the instance's token itself", () => {
     assert.equal(res.status, 200);
     const body = (await res.json()) as { result?: { serverInfo?: { name: string } } };
     assert.equal(body.result?.serverInfo?.name, "werunfoundry");
+  });
+});
+
+const missingRun = "00000000-0000-4000-8000-000000000001";
+/** The flag a 4xx sets. Without it, a missing run is a successful tool call. */
+const errorGuard = "  const failed = reply.status >= 400;\n";
+
+/** A database that finds no row. get_run then returns 404, which is the refusal under test. */
+const noRows = {
+  select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
+} as unknown as Database;
+
+function toolServer(mod: { createMcp: typeof createMcp }): Promise<{ server: Server; origin: string }> {
+  const server = createServer(
+    mod.createMcp({ db: noRows, fingerprints: {} as Fingerprinter, domains: [] as DomainManifest[], token }),
+  );
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }));
+  });
+}
+
+async function callTool(origin: string, id: string): Promise<{ isError?: boolean; content?: { text: string }[]; structuredContent?: { refused?: string; requestId?: string } }> {
+  const res = await fetch(origin, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      "x-vercel-id": "mcp-run-1",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_run", arguments: { id } } }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const message = (await res.json()) as { result?: { isError?: boolean; content?: { text: string }[]; structuredContent?: { refused?: string; requestId?: string } } };
+  assert.ok(message.result, JSON.stringify(message));
+  return message.result;
+}
+
+describe("a refused tool is an error the client can see", () => {
+  let server: Server;
+  let origin = "";
+
+  before(async () => {
+    ({ server, origin } = await toolServer({ createMcp }));
+  });
+
+  after(async () => {
+    await new Promise((r) => server.close(r));
+    rmSync(join(here, `mcp-no-error-${process.pid}.ts`), { force: true });
+  });
+
+  it("a run that does not exist is isError, and the refusal stays in the text", async () => {
+    const result = await callTool(origin, missingRun);
+    assert.equal(result.isError, true);
+    const text = result.content?.[0]?.text ?? "";
+    assert.match(text, /"refused":"no such run"/);
+    assert.equal(result.structuredContent?.refused, "no such run");
+    assert.equal(result.structuredContent?.requestId, "mcp-run-1");
+    assert.equal(text.includes("mcp-run-1"), true);
+  });
+
+  it("without the status check, the same missing run is a successful tool call", async () => {
+    const source = readFileSync(join(here, "mcp.ts"), "utf8");
+    assert.equal(source.split(errorGuard).length, 2, "isError is set from the status in one place");
+    const unguarded = join(here, `mcp-no-error-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(errorGuard, "  const failed = false;\n"));
+    const mod = (await import(pathToFileURL(unguarded).href + `?t=${Date.now()}`)) as { createMcp: typeof createMcp };
+    const lone = await toolServer(mod);
+    try {
+      const result = await callTool(lone.origin, missingRun);
+      assert.notEqual(result.isError, true);
+      assert.match(result.content?.[0]?.text ?? "", /"refused":"no such run"/);
+      assert.equal(result.structuredContent?.refused, "no such run");
+    } finally {
+      rmSync(unguarded, { force: true });
+      await new Promise((r) => lone.server.close(r));
+    }
+  });
+});
+
+describe("the MCP catch keeps the thrown message on the line only", () => {
+  it("answers with the generic sentence and logs what was thrown", async () => {
+    const handler = createMcp({ db: {} as Database, fingerprints: {} as Fingerprinter, domains: [] as DomainManifest[], token });
+    const lines: string[] = [];
+    const previous = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    let status = 0;
+    let raw = "";
+    let sent = false;
+    const done = new Promise<void>((resolve) => {
+      const res = {
+        get headersSent() {
+          return sent;
+        },
+        writeHead(code: number) {
+          status = code;
+          sent = true;
+        },
+        end(body?: string) {
+          raw = body ?? "";
+          resolve();
+        },
+      };
+      handler({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}`, "x-vercel-id": "mcp-fail-1" } } as import("node:http").IncomingMessage, res as unknown as import("node:http").ServerResponse);
+    });
+    try {
+      await done;
+    } finally {
+      console.log = previous;
+    }
+    const body = JSON.parse(raw) as { refused: string; requestId: string };
+    assert.equal(status, 500);
+    assert.equal(body.refused, "the MCP surface failed");
+    assert.equal(body.requestId, "mcp-fail-1");
+    assert.equal(raw.includes("is not a function"), false, raw);
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0] ?? "", /refusal POST \/mcp 500 .*is not a function mcp-fail-1$/);
+    assert.equal(lines[0]?.includes(token), false, lines[0]);
   });
 });

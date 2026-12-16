@@ -10,9 +10,13 @@
  *   caller (doctrine 5); any caller can declare any actor, so a request
  *   naming `human` is refused, and what only a person may do is not here.
  * - **No event in.** Inbound is pulled (0017); nothing here receives a push.
+ *
+ * A refusal is one line: method, path, status, reason, and a request id.
+ * The same id is in the body. The line carries the reason and nothing else —
+ * not the token, not a key, not a person's data.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -188,6 +192,65 @@ const compiled = routes.map((r) => ({
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
+/** The three ways a bearer is not the instance's. The body stays one sentence; the log is what distinguishes them. */
+export type TokenRefusal = "no authorization header" | "authorization header is not a bearer token" | "bearer token does not match";
+
+/**
+ * Absent, malformed, or not the instance's. Hashed before any of the three is
+ * chosen, so the comparison takes the same time whatever arrived. A caller
+ * who is not authenticated is not told which of the three it was.
+ */
+export function tokenRefusal(header: string | string[] | undefined, expected: Buffer): TokenRefusal | undefined {
+  const single = typeof header === "string" ? header : "";
+  const given = single.startsWith("Bearer ") ? single.slice("Bearer ".length) : "";
+  const matches = timingSafeEqual(digest(given), expected);
+  if (header === undefined) return "no authorization header";
+  if (typeof header !== "string" || !single.startsWith("Bearer ") || given.length === 0) return "authorization header is not a bearer token";
+  if (!matches) return "bearer token does not match";
+  return undefined;
+}
+
+/**
+ * The id a refusal carries. The host sets it on `x-vercel-id` when this
+ * process sits behind one; otherwise we mint it. A value that would break
+ * the line is not reused. The log and the body carry the same value.
+ */
+export function requestIdOf(req: IncomingMessage): string {
+  const raw = req.headers["x-vercel-id"];
+  const given = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof given === "string" && given.length > 0 && given.length <= 200 && !/\s/.test(given)) return given;
+  return randomUUID();
+}
+
+/** One line. The reason is the refusal: a connection string, a bearer, or an address is not. */
+export function logRefusal(req: IncomingMessage, status: number, reason: string, requestId: string): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  let path = "(unparsed)";
+  try {
+    path = new URL(req.url ?? "/", "http://localhost").pathname;
+  } catch {
+    // The request that could not be parsed has no path. The reason says so.
+  }
+  const safe = reason
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, "postgresql://redacted")
+    .replace(/\bBearer\s+\S+/g, "Bearer redacted")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted]")
+    .replace(/[\r\n]+/g, " ")
+    .slice(0, 300);
+  console.log(`refusal ${method} ${path} ${status} ${safe} ${requestId}`);
+}
+
+function withRequestId(body: unknown, requestId: string): unknown {
+  if (typeof body === "object" && body !== null && !Array.isArray(body)) return { ...body, requestId };
+  return { refused: "refused", requestId };
+}
+
+function refusalReason(reply: Reply): string {
+  const body = reply.body;
+  if (typeof body === "object" && body !== null && "refused" in body && typeof body.refused === "string") return body.refused;
+  return "refused";
+}
+
 /** The request handler. Refuses to exist without a token long enough to be one. */
 export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) => void {
   if (typeof deps.token !== "string" || deps.token.length < MIN_TOKEN) throw new Error(`the API needs the instance's token, at least ${MIN_TOKEN} characters`);
@@ -199,16 +262,25 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
   };
 
   return (req, res) => {
+    const requestId = requestIdOf(req);
+    const answered = (status: number, body: unknown, reason: string) => {
+      if (res.headersSent) return;
+      if (status >= 400) {
+        logRefusal(req, status, reason, requestId);
+        send(res, { status, body: withRequestId(body, requestId) });
+        return;
+      }
+      send(res, { status, body });
+    };
+
     void (async () => {
-      const header = req.headers.authorization ?? "";
-      const given = header.startsWith("Bearer ") ? header.slice(7) : "";
-      // Hashed first, so the comparison takes the same time whatever the length.
-      if (!timingSafeEqual(digest(given), expected)) return send(res, { status: 401, body: { refused: "the instance's token is required" } });
+      const why = tokenRefusal(req.headers.authorization, expected);
+      if (why) return answered(401, { refused: "the instance's token is required" }, why);
 
       const url = new URL(req.url ?? "/", "http://localhost");
       const method = (req.method ?? "GET").toLowerCase();
       const route = compiled.find((r) => r.method === method && r.pattern.test(url.pathname));
-      if (!route) return send(res, { status: 404, body: { refused: "no such operation" } });
+      if (!route) return answered(404, { refused: "no such operation" }, "no such operation");
 
       let body: unknown;
       if (method === "post") {
@@ -216,22 +288,25 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
         let size = 0;
         for await (const chunk of req) {
           size += (chunk as Buffer).length;
-          if (size > MAX_BODY) return send(res, { status: 400, body: { refused: "the body is too large" } });
+          if (size > MAX_BODY) return answered(400, { refused: "the body is too large" }, "the body is too large");
           chunks.push(chunk as Buffer);
         }
         try {
           body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {
-          return send(res, { status: 400, body: { refused: "the body is not JSON" } });
+          return answered(400, { refused: "the body is not JSON" }, "the body is not JSON");
         }
       }
       try {
         const params = (route.pattern.exec(url.pathname)?.groups ?? {}) as Record<string, string>;
-        send(res, await route.handler(deps, { params, query: url.searchParams, body }));
+        const reply = await route.handler(deps, { params, query: url.searchParams, body });
+        answered(reply.status, reply.body, reply.status >= 400 ? refusalReason(reply) : "");
       } catch (error) {
-        if (error instanceof BadRequest) return send(res, { status: 400, body: { refused: error.message } });
-        send(res, { status: 500, body: { refused: "the operation failed; the run, if one was opened, says why" } });
+        if (error instanceof BadRequest) return answered(400, { refused: error.message }, error.message);
+        answered(500, { refused: "the operation failed; the run, if one was opened, says why" }, error instanceof Error ? error.message : "the operation failed");
       }
-    })();
+    })().catch((error: unknown) => {
+      answered(500, { refused: "the operation failed; the run, if one was opened, says why" }, error instanceof Error ? error.message : "the request could not be read");
+    });
   };
 }

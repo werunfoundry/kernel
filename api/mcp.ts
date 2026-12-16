@@ -7,7 +7,7 @@
  * identity (decision 0090).
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -19,7 +19,7 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-import { MIN_TOKEN, routes, type ApiDeps } from "./server.js";
+import { logRefusal, MIN_TOKEN, requestIdOf, routes, tokenRefusal, type ApiDeps } from "./server.js";
 
 export type McpDeps = {
   db: Database;
@@ -77,7 +77,14 @@ async function invoke(
 }
 
 function asText(reply: Reply) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(reply.body) }], structuredContent: reply.body as Record<string, unknown> };
+  const body = reply.body as Record<string, unknown>;
+  // A 4xx is a failed tool call. The body stays in the text and in structuredContent.
+  const failed = reply.status >= 400;
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(body) }],
+    structuredContent: body,
+    ...(failed ? { isError: true as const } : {}),
+  };
 }
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -93,34 +100,44 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
   const expected = digest(deps.token);
   toolsAreReads(tools);
 
-  const refuse = (res: ServerResponse, status: number, refused: string) => {
-    res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify({ refused }));
-  };
-
   return (req, res) => {
-    const header = req.headers.authorization ?? "";
-    const given = header.startsWith("Bearer ") ? header.slice(7) : "";
-    // Hashed first, so the comparison takes the same time whatever the length.
-    if (!timingSafeEqual(digest(given), expected)) {
-      return refuse(res, 401, "the instance's token is required");
-    }
+    const requestId = requestIdOf(req);
+    const refuse = (status: number, refused: string, reason: string) => {
+      logRefusal(req, status, reason, requestId);
+      if (res.headersSent) return;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ refused, requestId }));
+    };
+
+    const why = tokenRefusal(req.headers.authorization, expected);
+    if (why) return refuse(401, "the instance's token is required", why);
+
+    const show = (reply: Reply) => {
+      if (reply.status < 400) return asText(reply);
+      const body =
+        typeof reply.body === "object" && reply.body !== null
+          ? { ...(reply.body as Record<string, unknown>), requestId }
+          : { refused: "refused", requestId };
+      const reason = typeof body.refused === "string" ? body.refused : "refused";
+      logRefusal(req, reply.status, reason, requestId);
+      return asText({ status: reply.status, body });
+    };
 
     void (async () => {
       const server = new McpServer({ name: "werunfoundry", version: "0.1.0" });
 
-      server.registerTool("health", { description: tools[0]!.description, inputSchema: {} }, async () => asText(await invoke(deps, tools[0]!, {})));
+      server.registerTool("health", { description: tools[0]!.description, inputSchema: {} }, async () => show(await invoke(deps, tools[0]!, {})));
 
       server.registerTool(
         "list_runs",
         { description: tools[1]!.description, inputSchema: { processKey: z.string() } },
-        async ({ processKey }) => asText(await invoke(deps, tools[1]!, { processKey })),
+        async ({ processKey }) => show(await invoke(deps, tools[1]!, { processKey })),
       );
 
       server.registerTool(
         "get_run",
         { description: tools[2]!.description, inputSchema: { id: z.string().uuid() } },
-        async ({ id }) => asText(await invoke(deps, tools[2]!, { id })),
+        async ({ id }) => show(await invoke(deps, tools[2]!, { id })),
       );
 
       server.registerTool(
@@ -129,13 +146,13 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
           description: tools[3]!.description,
           inputSchema: { state: z.enum(draftState.enumValues as unknown as [string, ...string[]]) },
         },
-        async ({ state }) => asText(await invoke(deps, tools[3]!, { state })),
+        async ({ state }) => show(await invoke(deps, tools[3]!, { state })),
       );
 
       server.registerTool(
         "erasure_plan",
         { description: tools[4]!.description, inputSchema: { id: z.string().uuid() } },
-        async ({ id }) => asText(await invoke(deps, tools[4]!, { id })),
+        async ({ id }) => show(await invoke(deps, tools[4]!, { id })),
       );
 
       const transport = new StreamableHTTPServerTransport({
@@ -148,10 +165,10 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
       });
       await server.connect(transport);
       await transport.handleRequest(req, res);
-    })().catch(() => {
-      if (!res.headersSent) {
-        refuse(res, 500, "the MCP surface failed");
-      }
+    })().catch((error: unknown) => {
+      // The body stays the generic sentence. The line carries what was thrown.
+      const message = error instanceof Error ? error.message : "the request could not be read";
+      refuse(500, "the MCP surface failed", message);
     });
   };
 }

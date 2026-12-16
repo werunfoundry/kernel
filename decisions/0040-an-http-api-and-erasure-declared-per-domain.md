@@ -10,6 +10,11 @@
 > Completed by [0056](0056-erasure-stops-the-person-before-it-forgets-them.md):
 > a domain may declare a step the core runs before erasure, outside its
 > transaction, failing closed.
+>
+> Completed by [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md):
+> approve may be a person's act when the kernel has verified an attestation.
+> The instance token still says nothing about who, and every other
+> person-only act stays off the API.
 
 ## Decided
 

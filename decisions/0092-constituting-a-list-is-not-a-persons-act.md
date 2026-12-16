@@ -1,5 +1,10 @@
 # 0092 — Constituting a list is not a person's act
 
+> Completed by [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md):
+> approval still gives the address again. On a network surface that giving
+> is deliberation inside the attestation, and attribution is the verified
+> identity. A list from a hand file is not decided there.
+
 Supersedes in part [0047](0047-a-persons-acts-are-commands-at-a-terminal.md):
 constituting a list ceases to require a person at a terminal. The list's
 provenance — a run's result or a file, never a live query — stands. Stage,

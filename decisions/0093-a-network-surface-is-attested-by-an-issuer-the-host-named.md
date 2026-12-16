@@ -1,5 +1,9 @@
 # 0093 — A network surface is attested by an issuer the host named
 
+> Completed by [0094](0094-an-approval-names-the-text-it-covers.md): the
+> approval's statement carries the text it covers. What the terminal made
+> obvious, the call says.
+
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The proof of an attended exchange, on a surface that is not a terminal, is no
 longer that the kernel sees one. The two moments stand.

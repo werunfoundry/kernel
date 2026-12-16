@@ -5,9 +5,10 @@
  */
 
 import { strict as assert } from "node:assert";
+import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -21,7 +22,7 @@ import { fingerprinter, generateSecret } from "@werunfoundry/core/runtime/finger
 import type { Database } from "@werunfoundry/core/runtime/run";
 
 import { tools } from "./mcp.js";
-import { createApi, routes } from "./server.js";
+import { createApi, logRefusal, routes } from "./server.js";
 
 const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_api_${process.pid}`;
@@ -279,5 +280,192 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     const listed = (await (await call("GET", "/v1/runs?processKey=list.cap")).json()) as { runs: unknown[] };
     assert.equal(listed.runs.length, 100);
     assert.equal((await rows("select count(*)::int as n from core.run where process_key = 'list.cap'"))[0].n, 101);
+  });
+});
+
+/** The catch on the request promise. Removing it leaves an unreadable URL unanswered. */
+const urlGuard = `.catch((error: unknown) => {
+      answered(500, { refused: "the operation failed; the run, if one was opened, says why" }, error instanceof Error ? error.message : "the request could not be read");
+    })`;
+
+function listen(handler: (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => void): Promise<{ server: Server; port: number }> {
+  const server = createServer(handler);
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, port: (server.address() as AddressInfo).port })));
+}
+
+function raw(port: number, head: string, waitMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(chunks.length ? Buffer.concat(chunks).toString("utf8") : null), waitMs);
+    socket.on("data", (d) => chunks.push(d));
+    socket.on("end", () => finish(chunks.length ? Buffer.concat(chunks).toString("utf8") : null));
+    socket.on("error", () => finish(chunks.length ? Buffer.concat(chunks).toString("utf8") : null));
+    socket.end(head);
+  });
+}
+
+function jsonBody(rawText: string): { refused: string; requestId: string } {
+  const start = rawText.indexOf("{");
+  const end = rawText.lastIndexOf("}");
+  return JSON.parse(rawText.slice(start, end + 1)) as { refused: string; requestId: string };
+}
+
+function capturing(run: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const previous = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  return run().finally(() => {
+    console.log = previous;
+  }).then(() => lines);
+}
+
+const unreadable = (id: string) =>
+  ["GET http://[ HTTP/1.1", "Host: 127.0.0.1", `Authorization: Bearer ${token}`, `x-vercel-id: ${id}`, "Connection: close", "", ""].join("\r\n");
+
+describe("a refusal is one line, and the request is answered", () => {
+  const deps = { db: {} as Database, fingerprints, domains, token };
+  let server: Server;
+  let port = 0;
+
+  before(async () => {
+    ({ server, port } = await listen(createApi(deps)));
+  });
+
+  after(async () => {
+    await new Promise((r) => server.close(r));
+    rmSync(join(import.meta.dirname, `server-uncaught-${process.pid}.ts`), { force: true });
+  });
+
+  it("a line carries the reason, and drops a connection string, a bearer, and an address", () => {
+    const lines: string[] = [];
+    const previous = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      logRefusal(
+        { method: "POST", url: "/v1/drafts?x=1", headers: {} } as import("node:http").IncomingMessage,
+        500,
+        `failed at postgresql://db.invalid/app with Bearer ${"t".repeat(40)} for ada@example.com`,
+        "rid-1",
+      );
+    } finally {
+      console.log = previous;
+    }
+    const line = lines[0] ?? "";
+    assert.match(line, /^refusal POST \/v1\/drafts 500 /);
+    assert.equal(line.includes("?x=1"), false, "the query is not the path");
+    assert.equal(line.includes("postgresql://db.invalid"), false, line);
+    assert.match(line, /postgresql:\/\/redacted/);
+    assert.equal(line.includes("t".repeat(40)), false, line);
+    assert.match(line, /Bearer redacted/);
+    assert.equal(line.includes("ada@example.com"), false, line);
+    assert.match(line, /\[redacted\]/);
+    assert.ok(line.endsWith(" rid-1"), line);
+  });
+
+  it("distinguishes a missing header, a malformed one, and a token that does not match — in the line only", async () => {
+    const wrong = `wrong-${"n".repeat(32)}`;
+    const lines = await capturing(async () => {
+      const absent = await fetch(`http://127.0.0.1:${port}/v1/health`);
+      const malformed = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { authorization: "Token abc", "x-vercel-id": "host-malformed" } });
+      const mismatch = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { authorization: `Bearer ${wrong}`, "x-vercel-id": "host-mismatch" } });
+      const bodies: { refused: string; requestId: string }[] = [];
+      for (const res of [absent, malformed, mismatch]) {
+        assert.equal(res.status, 401);
+        const body = (await res.json()) as { refused: string; requestId: string };
+        bodies.push(body);
+        assert.equal(body.refused, "the instance's token is required");
+        assert.equal(body.refused.includes("bearer"), false, "the body does not say the header was well formed");
+      }
+      assert.equal(bodies[1]?.requestId, "host-malformed");
+      assert.equal(bodies[2]?.requestId, "host-mismatch");
+      assert.match(bodies[0]?.requestId ?? "", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    });
+    assert.equal(lines.length, 3, lines.join("\n"));
+    assert.match(lines[0] ?? "", /refusal GET \/v1\/health 401 no authorization header /);
+    assert.match(lines[1] ?? "", /refusal GET \/v1\/health 401 authorization header is not a bearer token host-malformed$/);
+    assert.match(lines[2] ?? "", /refusal GET \/v1\/health 401 bearer token does not match host-mismatch$/);
+    assert.equal(lines.some((l) => l.includes(wrong)), false, "the line carried the token");
+  });
+
+  it("uses the host's id when it is one line, and mints one when it is not", async () => {
+    const spaced = await fetch(`http://127.0.0.1:${port}/v1/health`, { headers: { "x-vercel-id": "bad id" } });
+    const body = (await spaced.json()) as { requestId: string };
+    assert.notEqual(body.requestId, "bad id");
+    assert.match(body.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+
+  it("an unknown operation is a line whose id is the one in the body", async () => {
+    const lines = await capturing(async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/v1/no-such`, { headers: { authorization: `Bearer ${token}`, "x-vercel-id": "host-404" } });
+      assert.equal(res.status, 404);
+      const body = (await res.json()) as { refused: string; requestId: string };
+      assert.deepEqual(body, { refused: "no such operation", requestId: "host-404" });
+    });
+    assert.deepEqual(lines, ["refusal GET /v1/no-such 404 no such operation host-404"]);
+  });
+
+  it("a request whose URL cannot be parsed is answered, and the line carries the thrown message", async () => {
+    const lines = await capturing(async () => {
+      const rawText = await raw(port, unreadable("host-req-1"), 1000);
+      assert.ok(rawText?.includes("HTTP/1.1 500"), rawText ?? "no response");
+      const body = jsonBody(rawText ?? "");
+      assert.equal(body.refused, "the operation failed; the run, if one was opened, says why");
+      assert.equal(body.requestId, "host-req-1");
+      assert.equal(JSON.stringify(body).includes("Invalid URL"), false, "the body keeps the generic sentence");
+    });
+    assert.equal(lines.length, 1, lines.join("\n"));
+    assert.match(lines[0] ?? "", /^refusal GET \(unparsed\) 500 Invalid URL host-req-1$/);
+    assert.equal(lines[0]?.includes("http://["), false, lines[0]);
+  });
+
+  it("without that catch, the same request is not answered", async () => {
+    const source = readFileSync(join(import.meta.dirname, "server.ts"), "utf8");
+    assert.equal(source.split(urlGuard).length, 2, "the catch that answers an unreadable URL is in one place");
+    const unguarded = join(import.meta.dirname, `server-uncaught-${process.pid}.ts`);
+    const runner = join(import.meta.dirname, `server-uncaught-run-${process.pid}.mts`);
+    writeFileSync(unguarded, source.replace(urlGuard, ""));
+    // A separate process: the rejection the catch used to take would fail this test, and the point is the request.
+    writeFileSync(
+      runner,
+      `import { createServer } from "node:http";\nimport { createApi } from "./server-uncaught-${process.pid}.ts";\nconst server = createServer(createApi({ db: {}, fingerprints: {}, domains: [], token: ${JSON.stringify(token)} }));\nserver.listen(0, "127.0.0.1", () => { const a = server.address(); if (a && typeof a === "object") process.stdout.write(String(a.port) + "\\n"); });\n`,
+    );
+    const child = spawn(process.execPath, ["--import", "tsx", runner], { cwd: import.meta.dirname });
+    try {
+      const childPort = await new Promise<number>((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error("the unguarded server did not listen")), 5000);
+        child.stdout.on("data", (d) => {
+          buf += d;
+          const line = buf.split("\n")[0];
+          if (line && Number(line) > 0) {
+            clearTimeout(timer);
+            resolve(Number(line));
+          }
+        });
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          reject(new Error(`the unguarded server exited ${code} before listening`));
+        });
+      });
+      const rawText = await raw(childPort, unreadable("host-req-2"), 400);
+      assert.equal(rawText?.includes("HTTP/1.1") ?? false, false, rawText ?? "no response");
+    } finally {
+      child.kill();
+      rmSync(unguarded, { force: true });
+      rmSync(runner, { force: true });
+    }
   });
 });

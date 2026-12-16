@@ -3,6 +3,11 @@
 > Completed by [0094](0094-an-approval-names-the-text-it-covers.md): the
 > approval's statement carries the text it covers. What the terminal made
 > obvious, the call says.
+>
+> Superseded in part by [0095](0095-an-attestation-does-not-carry-the-subjects-key.md):
+> the subject's key is given again in the statement the attestation covers,
+> beside the verified identity. The attestation says who. It does not
+> contain the key.
 
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The proof of an attended exchange, on a surface that is not a terminal, is no

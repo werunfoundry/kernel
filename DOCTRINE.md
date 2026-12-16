@@ -80,7 +80,9 @@ session.
 
 Every row that records an action carries `actorType`, `actorId` and `runId`.
 "Which run produced this" is answerable. "Who is logged in" is not a question
-this system asks.
+this system asks. An attested approval asks who acted, and the answer is the
+identity the issuer signed (decision 0093). That is not a question about who
+is logged in.
 
 ## 6. Operating rules
 

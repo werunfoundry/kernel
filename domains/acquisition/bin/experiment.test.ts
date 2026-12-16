@@ -3,6 +3,11 @@
  * it: the command as a process, from an instance root linked to the
  * template's files, without a terminal and inside one (`script` gives it a
  * pseudo-terminal, and what is typed goes in on it).
+ *
+ * A record prints the row's id, `experiment <uuid>`, the form draft and
+ * enrol take. The witness is that line, the row's id and not the run's.
+ * The counter-witness removes only that interpolation: the same record
+ * prints the slug, and the row's id is absent from the line.
  */
 
 import { strict as assert } from "node:assert";
@@ -20,6 +25,9 @@ const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_experiment_bin_${process.pid}`;
 const template = join(import.meta.dirname, "../../../template");
 const command = join(import.meta.dirname, "experiment.ts");
+/** The id on the record line. Removing it prints the slug, which draft and enrol refuse. */
+const guard = "console.log(`run: ${r.runId} — experiment ${r.experimentId} recorded, in draft`);";
+const slugLine = "console.log(`run: ${r.runId} — experiment ${slug} recorded, in draft`);";
 let admin: Client;
 let client: Client;
 let url: string;
@@ -47,6 +55,7 @@ before(async () => {
 
 after(async () => {
   rmSync(cwd, { recursive: true, force: true });
+  rmSync(join(import.meta.dirname, `experiment-unguarded-${process.pid}.ts`), { force: true });
   await client?.end();
   if (admin) {
     await admin.query(`drop database if exists ${database} with (force)`);
@@ -60,11 +69,43 @@ beforeEach(async () => {
 
 const quote = (a: string) => `'${a.replace(/'/g, `'\\''`)}'`;
 
-/** The command as a process. `terminal` runs it on a pseudo-terminal; `typed` is what the person types. */
-function run(args: string[], opts: { terminal?: boolean; typed?: string } = {}): Promise<{ status: number | null; out: string }> {
-  const argv = [process.execPath, "--import", import.meta.resolve("tsx"), command, ...args];
+/** A pty whose caller is not itself a terminal. The child is the command. */
+function pty(argv: string[], env: NodeJS.ProcessEnv) {
+  const program = [
+    "import os, sys",
+    "master, slave = os.openpty()",
+    "pid = os.fork()",
+    "if pid == 0:",
+    "    os.setsid()",
+    "    os.dup2(slave, 0); os.dup2(slave, 1); os.dup2(slave, 2)",
+    "    os.close(master); os.close(slave)",
+    "    os.execvpe(sys.argv[1], sys.argv[1:], os.environ)",
+    "os.close(slave)",
+    "data = sys.stdin.buffer.read()",
+    "if data: os.write(master, data)",
+    "out = bytearray()",
+    "while True:",
+    "    try: chunk = os.read(master, 65536)",
+    "    except OSError: break",
+    "    if not chunk: break",
+    "    out.extend(chunk)",
+    "_, status = os.waitpid(pid, 0)",
+    "sys.stdout.buffer.write(out)",
+    "raise SystemExit(os.waitstatus_to_exitcode(status))",
+  ].join("\n");
+  return spawn("python3", ["-c", program, ...argv], { cwd, env });
+}
+
+/**
+ * The command as a process. `terminal` runs it on a pseudo-terminal; `typed`
+ * is what the person types. Linux `script -c` is what CI runs. Elsewhere
+ * `script` reads the caller's terminal and refuses a pipe, so the pty is
+ * opened directly.
+ */
+function run(args: string[], opts: { terminal?: boolean; typed?: string; file?: string } = {}): Promise<{ status: number | null; out: string }> {
+  const argv = [process.execPath, "--import", import.meta.resolve("tsx"), opts.file ?? command, ...args];
   const env = { ...process.env, DATABASE_URL: url, KERNEL_FINGERPRINT_T1: SECRET };
-  const child = opts.terminal ? spawn("script", ["-qec", argv.map(quote).join(" "), "/dev/null"], { cwd, env }) : spawn(argv[0]!, argv.slice(1), { cwd, env });
+  const child = opts.terminal ? (process.platform === "linux" ? spawn("script", ["-qec", argv.map(quote).join(" "), "/dev/null"], { cwd, env }) : pty(argv, env)) : spawn(argv[0]!, argv.slice(1), { cwd, env });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
@@ -97,9 +138,30 @@ describe("kernel-experiment", { skip: base ? false : "TEST_DATABASE_URL is not s
     assert.deepEqual(await rows("select slug, type, hypothesis_ref, lane, status from core.experiment"), [
       { slug: "spring", type: "campaign", hypothesis_ref: "https://example.com/h/1", lane: "reviewed", status: "draft" },
     ]);
+    const [{ id: experimentId }] = await rows("select id from core.experiment");
+    const [{ id: runId }] = await rows("select id from core.run");
+    assert.notEqual(experimentId, runId);
+    assert.match(r.out, new RegExp(`run: ${runId} — experiment ${experimentId} recorded, in draft`));
+    assert.equal(/experiment spring recorded/.test(r.out), false, "the closing line names the id, not the slug");
     assert.deepEqual(await rows("select process_key, actor_type, actor_id, status from core.run"), [
       { process_key: "core.experiment.record", actor_type: "human", actor_id: "an operator", status: "succeeded" },
     ]);
+  });
+
+  it("the printed id is that interpolation: without it, the line names the slug and the row's id is absent", async () => {
+    const source = readFileSync(command, "utf8");
+    assert.equal(source.split(guard).length, 2, "the experiment id is printed in one place");
+    const unguarded = join(import.meta.dirname, `experiment-unguarded-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(guard, slugLine));
+    try {
+      const r = await run(record, { terminal: true, typed: "spring\n", file: unguarded });
+      assert.equal(r.status, 0, r.out);
+      const [{ id }] = await rows("select id from core.experiment");
+      assert.match(r.out, /experiment spring recorded, in draft/);
+      assert.equal(r.out.includes(`experiment ${id}`), false, r.out);
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
   });
 
   it("writes nothing when what is typed is another slug", async () => {

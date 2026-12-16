@@ -111,7 +111,8 @@ async function main(): Promise<number> {
         console.log(`experiment: ${r.refused}. Nothing was written.`);
         return 1;
       }
-      console.log(`run: ${r.runId} — experiment ${slug} recorded, in draft`);
+      // The id, in the form a template prints its own: draft and enrol take it and refuse the slug.
+      console.log(`run: ${r.runId} — experiment ${r.experimentId} recorded, in draft`);
       return 0;
     }
 

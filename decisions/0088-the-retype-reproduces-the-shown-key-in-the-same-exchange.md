@@ -1,5 +1,10 @@
 # 0088 — The retype reproduces the shown key, in the same exchange
 
+> Superseded in part by [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md):
+> the refusal of a person on the API is lifted for an attested approval.
+> The token parked here is that attestation, not the instance bearer. The
+> retype and the exchange stand.
+
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The retype does not establish that the person knew the subject. The second
 giving is not secured by the opening request alone. A token that could say

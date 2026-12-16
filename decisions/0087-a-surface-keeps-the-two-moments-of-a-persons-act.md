@@ -4,6 +4,12 @@
 > the retype reproduces the key just shown, the second giving stays in the
 > exchange that opened the act, and a token that could say who acts is the
 > reversal of doctrine 5.
+>
+> Superseded in part by [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md):
+> across a wire the kernel does not see a terminal, and the first moment is
+> an attestation an issuer the host named has signed. The two moments stand.
+> For an attested approval, attribution is that identity, and the refusal of
+> `human` is lifted for that act alone.
 
 Completes [0047](0047-a-persons-acts-are-commands-at-a-terminal.md).
 The terminal and the retype are two moments. Another surface may carry

@@ -107,9 +107,10 @@ those sentences draw.
 is an attestation the host's issuer signed, verified by the kernel, given
 in the exchange that opened the act. `actorId` is the identity that issuer
 signed. It is not the key given again, and it is not a `--by` the request
-declares. The terminal is unchanged, and so is `kernel-approve`. The
-surface exposes approve, and no other verb. For approve, and only when
-that verification succeeded, the act is written `human`.
+declares. The terminal is unchanged, and so is `kernel-approve`. What this
+surface may write of a person's act is approve, and no other such verb.
+A read is not that verb. For approve, and only when that verification
+succeeded, the act is written `human`.
 
 ## Not decided here
 

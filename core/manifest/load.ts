@@ -19,10 +19,11 @@ import type {
   DomainManifest,
   InstanceManifest,
   TruthDoc,
+  TruthEntry,
   ValidationIssue,
   ValidationResult,
 } from "./types.js";
-import { validateDomain, validateInstance, validateTruth } from "./validate.js";
+import { validateDomain, validateInstance, validateTruth, validateTruthEntry } from "./validate.js";
 
 const failed = (at: string, message: string): ValidationResult => ({
   ok: false,
@@ -169,4 +170,68 @@ export function loadTruths(
   }
 
   return { ok: !issues.some((i) => i.severity === "error"), issues, truths };
+}
+
+/**
+ * Said entries under the truths directory (0097). Files named `*.entry.yaml`
+ * (or `.yml`). `loadTruths` leaves them alone: a TruthDoc and an entry are
+ * different shapes. A duplicate id is an error. A correction that names no
+ * known entry is an error — the named id must already be in the set.
+ */
+export function loadTruthEntries(truthsDir: string): ValidationResult & { entries: TruthEntry[] } {
+  let listing: string[];
+  try {
+    listing = readdirSync(truthsDir).sort();
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") {
+      return {
+        ok: true,
+        issues: [{ severity: "warning", at: truthsDir, message: "does not exist; no entries were loaded" }],
+        entries: [],
+      };
+    }
+    return { ...failed(truthsDir, `cannot be listed: ${(error as Error).message}`), entries: [] };
+  }
+
+  const issues: ValidationIssue[] = [];
+  const entries: TruthEntry[] = [];
+  const seen = new Map<string, string>();
+  const files = listing.filter((e) => /\.entry\.ya?ml$/i.test(e));
+
+  for (const entry of files) {
+    const file = join(truthsDir, entry);
+    const read = readDocument(file);
+    if (read.result) {
+      issues.push(...read.result.issues);
+      continue;
+    }
+    const validated = validateTruthEntry(read.value);
+    issues.push(...locate(file, validated).issues);
+    if (!validated.entry) continue;
+
+    const previous = seen.get(validated.entry.id);
+    if (previous) {
+      issues.push({
+        severity: "error",
+        at: `${file}:id`,
+        message: `id "${validated.entry.id}" is already defined in ${previous}`,
+      });
+      continue;
+    }
+    seen.set(validated.entry.id, file);
+    entries.push(validated.entry);
+  }
+
+  for (const e of entries) {
+    if (e.form === "correction" && e.corrects && !seen.has(e.corrects)) {
+      const file = seen.get(e.id)!;
+      issues.push({
+        severity: "error",
+        at: `${file}:corrects`,
+        message: `corrects "${e.corrects}", which is not among the loaded entries`,
+      });
+    }
+  }
+
+  return { ok: !issues.some((i) => i.severity === "error"), issues, entries };
 }

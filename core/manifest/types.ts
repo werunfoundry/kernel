@@ -283,9 +283,41 @@ export interface TruthDoc<Spec = unknown> {
   /**
    * The prose half: paths to markdown files, relative to `truthsDir`. One
    * claim per file. Never inlined here, so that editing prose is editing
-   * prose and not editing configuration.
+   * prose and not editing configuration. A path is not a said entry (0097).
    */
   notes?: Record<string, string>;
+}
+
+/**
+ * How a truth entry was said (0097). Not a market: the form names the act of
+ * saying, not what was said about.
+ */
+export type TruthEntryForm = "interview" | "finding" | "correction";
+
+/**
+ * A sentence someone said, deposited as a file under the instance's truths
+ * directory (0097). It is not a note: it has its own author and date, and it
+ * is not rewritten. A correction is a new entry that names the one it
+ * corrects.
+ */
+export interface TruthEntry {
+  /** Stable within the instance. A correction points at this. */
+  id: string;
+
+  /** How the sentence was said. */
+  form: TruthEntryForm;
+
+  /** Who said it. */
+  by: string;
+
+  /** When it was said. An ISO calendar date. */
+  at: string;
+
+  /** The sentence. Immutable once deposited. */
+  text: string;
+
+  /** For a correction: the id of the entry it corrects. */
+  corrects?: string;
 }
 
 /* -------------------------------------------------------------------------- */

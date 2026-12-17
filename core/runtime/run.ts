@@ -26,7 +26,7 @@ import { run as runTable } from "../db/schema.js";
  */
 export type Database = PgDatabase<PgQueryResultHKT, any, any>;
 
-export type Trigger = "webhook" | "cron" | "cli" | "manual";
+export type Trigger = "webhook" | "cron" | "cli" | "manual" | "surface";
 export type ActorKind = "human" | "agent" | "system";
 export type Outcome = "succeeded" | "partial" | "failed" | "cancelled";
 

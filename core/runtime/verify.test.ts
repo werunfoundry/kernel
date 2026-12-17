@@ -293,6 +293,43 @@ describe("verify", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () =
     assert.equal(code, 0, said);
     assert.match(said, /! truths\/icp\.yaml:validatedAt/);
     assert.match(said, /truths: 1 loaded$/m);
+    assert.match(said, /entries: 0 loaded$/m);
+  });
+
+  it("loads a said entry beside a claim, and refuses an invalid entry", async () => {
+    const entry = [
+      "id: said-1",
+      "form: finding",
+      "by: ops",
+      'at: "2026-03-15"',
+      "text: A said sentence deposited beside a claim.",
+      "",
+    ].join("\n");
+    const ok = await run(
+      instance(probing("/up"), {
+        truths: {
+          "icp.yaml": 'key: x\nkind: icp\nowner: ops\nvalidatedAt: "2026-01-01"\n',
+          "said.entry.yaml": entry,
+        },
+      }),
+    );
+    assert.equal(ok.code, 0, ok.said);
+    assert.match(ok.said, /truths: 1 loaded$/m);
+    assert.match(ok.said, /entries: 1 loaded$/m);
+
+    const bad = await run(
+      instance(probing("/up"), {
+        truths: {
+          "icp.yaml": 'key: x\nkind: icp\nowner: ops\nvalidatedAt: "2026-01-01"\n',
+          "bad.entry.yaml": 'id: bad\nform: finding\nby: ops\nat: "2026-03-15"\n',
+        },
+      }),
+    );
+    assert.equal(bad.code, 1);
+    assert.match(bad.said, /entries: 0 loaded, 1 refused/);
+    const r = await row(bad.said);
+    assert.equal(r.status, "failed");
+    assert.match(r.error, /entries: 1 refused/);
   });
 
   it("warns about a truths directory that does not exist, and does not fail on it", async () => {

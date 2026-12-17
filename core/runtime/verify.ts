@@ -25,7 +25,7 @@
 import { join } from "node:path";
 
 import type { AdapterEnv } from "../contracts/types.js";
-import { loadTruths } from "../manifest/load.js";
+import { loadTruthEntries, loadTruths } from "../manifest/load.js";
 import { measurability } from "../manifest/measure.js";
 import { boot } from "./boot.js";
 import type { Connection } from "./connect.js";
@@ -118,6 +118,14 @@ export async function verify(options: VerifyOptions): Promise<number> {
   }
   const truthErrors = truths.issues.filter((i) => i.severity === "error").length;
   say(`truths: ${truths.truths.length} loaded${truthErrors ? `, ${truthErrors} refused` : ""}`);
+  // Same directory, the other shape (0097). An invalid entry is configuration
+  // that is not real, counted the way a refused claim is.
+  const saidEntries = loadTruthEntries(join(options.root, booted.manifest.truthsDir));
+  for (const issue of saidEntries.issues) {
+    say(`  ${issue.severity === "error" ? "✖" : "!"} ${shorten(issue.at)}\n      ${issue.message}`);
+  }
+  const entryErrors = saidEntries.issues.filter((i) => i.severity === "error").length;
+  say(`entries: ${saidEntries.entries.length} loaded${entryErrors ? `, ${entryErrors} refused` : ""}`);
 
   /* 3. open a run ------------------------------------------------------- */
 
@@ -142,7 +150,10 @@ export async function verify(options: VerifyOptions): Promise<number> {
   // what openRun's own documentation warns about, and a stack trace is not a
   // report.
   let open: OpenRun | undefined;
-  const failures: string[] = truthErrors ? [`truths: ${truthErrors} refused`] : [];
+  const failures: string[] = [
+    ...(truthErrors ? [`truths: ${truthErrors} refused`] : []),
+    ...(entryErrors ? [`entries: ${entryErrors} refused`] : []),
+  ];
   const unprobed: string[] = [];
   let closed = false;
   try {

@@ -18,7 +18,7 @@ import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
 import { createMcp, tools, toolsAreReads } from "./mcp.js";
-import { routes } from "./server.js";
+import { queryFailure, routes } from "./server.js";
 
 const here = import.meta.dirname;
 const unguarded = join(here, `mcp-unguarded-${process.pid}.ts`);
@@ -131,30 +131,39 @@ const noRows = {
   select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
 } as unknown as Database;
 
-function toolServer(mod: { createMcp: typeof createMcp }): Promise<{ server: Server; origin: string }> {
+function toolServer(mod: { createMcp: typeof createMcp }, db: Database = noRows): Promise<{ server: Server; origin: string }> {
   const server = createServer(
-    mod.createMcp({ db: noRows, fingerprints: {} as Fingerprinter, domains: [] as DomainManifest[], token }),
+    mod.createMcp({ db, fingerprints: {} as Fingerprinter, domains: [] as DomainManifest[], token }),
   );
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }));
   });
 }
 
-async function callTool(origin: string, id: string): Promise<{ isError?: boolean; content?: { text: string }[]; structuredContent?: { refused?: string; requestId?: string } }> {
+async function callToolNamed(
+  origin: string,
+  name: string,
+  args: Record<string, unknown>,
+  requestId = "mcp-run-1",
+): Promise<{ isError?: boolean; content?: { text: string }[]; structuredContent?: { refused?: string; requestId?: string } }> {
   const res = await fetch(origin, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       authorization: `Bearer ${token}`,
-      "x-vercel-id": "mcp-run-1",
+      "x-vercel-id": requestId,
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_run", arguments: { id } } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
   assert.equal(res.status, 200, await res.clone().text());
   const message = (await res.json()) as { result?: { isError?: boolean; content?: { text: string }[]; structuredContent?: { refused?: string; requestId?: string } } };
   assert.ok(message.result, JSON.stringify(message));
   return message.result;
+}
+
+async function callTool(origin: string, id: string) {
+  return callToolNamed(origin, "get_run", { id });
 }
 
 describe("a refused tool is an error the client can see", () => {
@@ -239,5 +248,52 @@ describe("the MCP catch keeps the thrown message on the line only", () => {
     assert.equal(lines.length, 1, lines.join("\n"));
     assert.match(lines[0] ?? "", /refusal POST \/mcp 500 .*is not a function mcp-fail-1$/);
     assert.equal(lines[0]?.includes(token), false, lines[0]);
+  });
+});
+
+describe("a falling query on a tool is not a refusal", () => {
+  it("returns the driver's code and message, and logs query", async () => {
+    const cause = Object.assign(new Error('column "failure_reason" does not exist'), { code: "42703" });
+    const wrapped = Object.assign(new Error('Failed query: select "failure_reason" from "acquisition"."draft"\nparams:'), { cause });
+    assert.deepEqual(queryFailure(wrapped), { code: "42703", message: 'column "failure_reason" does not exist' });
+
+    const failing = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({
+            leftJoin: () => ({
+              $dynamic: () => ({
+                where: () => ({
+                  orderBy: () => ({
+                    limit: () => Promise.reject(wrapped),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as Database;
+
+    const lines: string[] = [];
+    const previous = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    const lone = await toolServer({ createMcp }, failing);
+    try {
+      const result = await callToolNamed(lone.origin, "list_drafts", { state: "awaiting_review" });
+      assert.equal(result.isError, true);
+      assert.match(result.content?.[0]?.text ?? "", /42703/);
+      assert.match(result.content?.[0]?.text ?? "", /failure_reason/);
+      assert.equal((result.content?.[0]?.text ?? "").includes("Failed query"), false);
+      assert.equal(result.structuredContent?.refused, '42703 column "failure_reason" does not exist');
+      assert.equal(lines.length, 1, lines.join("\n"));
+      assert.match(lines[0] ?? "", /^query POST \/ 500 42703 column "failure_reason" does not exist /);
+      assert.equal(lines[0]?.startsWith("refusal"), false);
+    } finally {
+      console.log = previous;
+      await new Promise((r) => lone.server.close(r));
+    }
   });
 });

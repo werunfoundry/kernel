@@ -47,18 +47,80 @@
           }
         }
       },
+      "Experiment": {
+        "type": "object",
+        "required": ["id", "slug", "status", "lane", "type"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "slug": { "type": "string" },
+          "status": { "type": "string", "enum": ["draft", "running", "measuring", "validated", "killed"] },
+          "lane": { "type": "string", "enum": ["reviewed", "autonomous", "reactive"] },
+          "type": { "type": "string" }
+        }
+      },
+      "Template": {
+        "type": "object",
+        "required": ["id", "variant", "step", "channel"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "variant": { "type": "string" },
+          "step": { "type": "integer" },
+          "channel": { "type": "string" },
+          "subject": { "type": ["string", "null"] },
+          "delayDays": { "type": ["integer", "null"] }
+        }
+      },
+      "ListKey": {
+        "type": "object",
+        "required": ["key"],
+        "properties": {
+          "key": { "type": "string" },
+          "description": { "type": ["string", "null"] },
+          "sealedAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "ListMember": {
+        "type": "object",
+        "description": "A person member carries personId, fullName, title and companyName. A company member carries companyId and companyName.",
+        "properties": {
+          "personId": { "type": "string", "format": "uuid" },
+          "fullName": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "companyId": { "type": "string", "format": "uuid" },
+          "companyName": { "type": ["string", "null"] }
+        }
+      },
       "Draft": {
         "type": "object",
         "required": ["id", "experimentId", "personId", "step", "state"],
+        "description": "Correction of the published list: every line carries the recipient's name, title and company. When the person has opted out, renderedSubject and renderedBody are omitted and withheld is set.",
         "properties": {
           "id": { "type": "string", "format": "uuid" },
           "experimentId": { "type": "string", "format": "uuid" },
           "personId": { "type": "string", "format": "uuid" },
           "step": { "type": "integer" },
           "state": { "type": "string", "enum": ["drafting", "awaiting_review", "approved", "dropped", "queued", "sent", "failed"] },
+          "fullName": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "companyName": { "type": ["string", "null"] },
           "renderedSubject": { "type": ["string", "null"] },
           "renderedBody": { "type": ["string", "null"] },
+          "withheld": { "type": "string", "description": "Set when the rendered text is withheld because the person opted out." },
           "decidedBy": { "type": ["string", "null"] }
+        }
+      },
+      "Enrolment": {
+        "type": "object",
+        "required": ["id", "sequenceKey", "channel", "state"],
+        "description": "Enrolment state only. No idempotency key, no way-out line or link, no provider refusal or read-back.",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "personId": { "type": ["string", "null"], "format": "uuid" },
+          "companyId": { "type": ["string", "null"], "format": "uuid" },
+          "sequenceKey": { "type": "string" },
+          "channel": { "type": "string" },
+          "state": { "type": "string", "enum": ["pending", "enrolled", "refused", "suspended"] },
+          "enrolledAt": { "type": ["string", "null"], "format": "date-time" }
         }
       },
       "ErasureStep": {
@@ -112,10 +174,110 @@
         }
       }
     },
+    "/v1/experiments": {
+      "get": {
+        "operationId": "listExperiments",
+        "summary": "Experiments in one status, by slug, at most 100.",
+        "parameters": [{ "name": "status", "in": "query", "required": true, "schema": { "type": "string", "enum": ["draft", "running", "measuring", "validated", "killed"] } }],
+        "responses": {
+          "200": { "description": "The experiments.", "content": { "application/json": { "schema": { "type": "object", "properties": { "experiments": { "type": "array", "items": { "$ref": "#/components/schemas/Experiment" } } } } } } },
+          "400": { "description": "No status, or not one." },
+          "401": { "description": "No token, or not the instance's." }
+        }
+      }
+    },
+    "/v1/experiments/{id}": {
+      "get": {
+        "operationId": "getExperiment",
+        "summary": "One experiment by id: status, lane and type.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "The experiment.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Experiment" } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such experiment." }
+        }
+      }
+    },
+    "/v1/experiments/slug/{slug}": {
+      "get": {
+        "operationId": "getExperimentBySlug",
+        "summary": "One experiment by slug: status, lane and type.",
+        "parameters": [{ "name": "slug", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The experiment.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Experiment" } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such experiment." }
+        }
+      }
+    },
+    "/v1/experiments/{id}/templates": {
+      "get": {
+        "operationId": "listTemplates",
+        "summary": "Templates of one experiment: variant, step, channel, subject, delay. At most 100.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "The templates.", "content": { "application/json": { "schema": { "type": "object", "properties": { "templates": { "type": "array", "items": { "$ref": "#/components/schemas/Template" } } } } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such experiment." }
+        }
+      }
+    },
+    "/v1/experiments/{id}/drafts": {
+      "get": {
+        "operationId": "listExperimentDrafts",
+        "summary": "Drafts of one experiment, oldest first, at most 100. Optional state filter. Same view as GET /v1/drafts.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "state", "in": "query", "required": false, "schema": { "type": "string", "enum": ["drafting", "awaiting_review", "approved", "dropped", "queued", "sent", "failed"] } }
+        ],
+        "responses": {
+          "200": { "description": "The drafts.", "content": { "application/json": { "schema": { "type": "object", "properties": { "drafts": { "type": "array", "items": { "$ref": "#/components/schemas/Draft" } } } } } } },
+          "400": { "description": "state is set and is not one." },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such experiment." }
+        }
+      }
+    },
+    "/v1/lists": {
+      "get": {
+        "operationId": "listLists",
+        "summary": "List keys, at most 100.",
+        "description": "No required parameter. A list has no state analogous to an experiment's status, and the ceiling of 100 bounds the read. The selection query is not returned.",
+        "responses": {
+          "200": { "description": "The lists.", "content": { "application/json": { "schema": { "type": "object", "properties": { "lists": { "type": "array", "items": { "$ref": "#/components/schemas/ListKey" } } } } } } },
+          "401": { "description": "No token, or not the instance's." }
+        }
+      }
+    },
+    "/v1/lists/{key}/members": {
+      "get": {
+        "operationId": "listListMembers",
+        "summary": "Members of one list, at most 100. Name, title and company; not email or external id.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The members.", "content": { "application/json": { "schema": { "type": "object", "properties": { "members": { "type": "array", "items": { "$ref": "#/components/schemas/ListMember" } } } } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such list." }
+        }
+      }
+    },
+    "/v1/lists/{key}/enrolments": {
+      "get": {
+        "operationId": "listListEnrolments",
+        "summary": "Enrolment state of the members of one list, at most 100.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The enrolments.", "content": { "application/json": { "schema": { "type": "object", "properties": { "enrolments": { "type": "array", "items": { "$ref": "#/components/schemas/Enrolment" } } } } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such list." }
+        }
+      }
+    },
     "/v1/drafts": {
       "get": {
         "operationId": "listDrafts",
         "summary": "Drafts in one state, oldest first, at most 100.",
+        "description": "Correction of this published route: each line carries the recipient's name, title and company. When the person has opted out, the rendered subject and body are withheld.",
         "parameters": [{ "name": "state", "in": "query", "required": true, "schema": { "type": "string", "enum": ["drafting", "awaiting_review", "approved", "dropped", "queued", "sent", "failed"] } }],
         "responses": {
           "200": { "description": "The drafts.", "content": { "application/json": { "schema": { "type": "object", "properties": { "drafts": { "type": "array", "items": { "$ref": "#/components/schemas/Draft" } } } } } } },
@@ -157,6 +319,18 @@
           "401": { "description": "No token, or not the instance's." },
           "403": { "description": "A person was named as the actor.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } },
           "422": { "description": "The gate refused it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } }
+        }
+      }
+    },
+    "/v1/people/{id}/enrolments": {
+      "get": {
+        "operationId": "listPersonEnrolments",
+        "summary": "Enrolment state of one person, at most 100.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "The enrolments.", "content": { "application/json": { "schema": { "type": "object", "properties": { "enrolments": { "type": "array", "items": { "$ref": "#/components/schemas/Enrolment" } } } } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such person." }
         }
       }
     },

@@ -22,7 +22,7 @@ import { fingerprinter, generateSecret } from "@werunfoundry/core/runtime/finger
 import type { Database } from "@werunfoundry/core/runtime/run";
 
 import { tools } from "./mcp.js";
-import { createApi, logRefusal, routes } from "./server.js";
+import { createApi, logQuery, logRefusal, queryFailure, routes } from "./server.js";
 
 const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_api_${process.pid}`;
@@ -36,8 +36,17 @@ const domains = ["relations", "acquisition"].map((d) => loadDomain(join(import.m
 /** The register's reader, under one version whose secret is held (0055). */
 const fingerprints = fingerprinter("T1", { T1: generateSecret() }, [], identityVocabulary(domains));
 const spec = JSON.parse(readFileSync(join(import.meta.dirname, "openapi.json"), "utf8")) as {
-  paths: Record<string, Record<string, unknown>>;
-  components: { schemas: { Run: { properties: Record<string, unknown>; required: string[] } } };
+  paths: Record<string, Record<string, unknown> & { get?: { description?: string } }>;
+  components: {
+    schemas: {
+      Run: { properties: Record<string, unknown>; required: string[] };
+      Draft: { properties: Record<string, unknown>; required: string[]; description?: string };
+      Enrolment: { properties: Record<string, unknown>; required: string[]; description?: string };
+      Experiment: { properties: Record<string, unknown>; required: string[] };
+      Template: { properties: Record<string, unknown>; required: string[] };
+      ListKey: { properties: Record<string, unknown>; required: string[] };
+    };
+  };
 };
 /** The two destructurings that put `summary` on the wire (0091). */
 const listRunFields =
@@ -77,7 +86,11 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  if (client) await client.query("truncate acquisition.draft, relations.person, core.experiment, core.run cascade");
+  if (client) {
+    await client.query(
+      "truncate acquisition.draft, acquisition.enrolment, acquisition.template, relations.list_member, relations.list, relations.person, relations.company, core.experiment, core.run cascade",
+    );
+  }
 });
 
 const call = (method: string, path: string, opts: { body?: unknown; auth?: string | null } = {}) =>
@@ -90,12 +103,20 @@ const call = (method: string, path: string, opts: { body?: unknown; auth?: strin
     ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
   });
 const rows = async (sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows;
-const concrete = (path: string) => path.replace(/\{id\}/g, "00000000-0000-4000-8000-000000000000");
+const concrete = (path: string) =>
+  path
+    .replace(/\{id\}/g, "00000000-0000-4000-8000-000000000000")
+    .replace(/\{slug\}/g, "e")
+    .replace(/\{key\}/g, "k");
 
 async function fixtures() {
-  const [{ id: personId }] = await rows("insert into relations.person (email) values ('ada@example.com') returning id");
+  const [{ id: companyId }] = await rows("insert into relations.company (name, domain) values ('Example Co', 'example.com') returning id");
+  const [{ id: personId }] = await rows(
+    "insert into relations.person (email, full_name, title, company_id) values ('ada@example.com', 'Ada Example', 'Engineer', $1) returning id",
+    [companyId],
+  );
   const [{ id: experimentId }] = await rows("insert into core.experiment (slug, type, hypothesis_ref, status) values ('e', 'campaign', 'https://example.com/h', 'running') returning id");
-  return { personId, experimentId };
+  return { personId, experimentId, companyId };
 }
 
 describe("the contract", () => {
@@ -120,6 +141,28 @@ describe("the contract", () => {
   it("exposes every GET route as an MCP tool, and no write", () => {
     const reads = routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`).sort();
     assert.deepEqual(tools.map((t) => `${t.method} ${t.path}`).sort(), reads);
+  });
+
+  it("documents the draft view, including the recipient and the withheld mark", () => {
+    const draft = spec.components.schemas.Draft;
+    for (const field of ["fullName", "title", "companyName", "withheld", "renderedSubject", "renderedBody"]) {
+      assert.ok(field in draft.properties, field);
+    }
+    assert.match(draft.description ?? "", /Correction of the published list/);
+    assert.match((spec.paths["/v1/drafts"]?.get as { description?: string })?.description ?? "", /Correction of this published route/);
+    const source = readFileSync(join(import.meta.dirname, "server.ts"), "utf8");
+    assert.match(source, /withheld: "the person opted out"/);
+    assert.match(source, /fullName: person\.fullName/);
+  });
+
+  it("documents what enrolment and list reads keep off the wire", () => {
+    const enrolment = spec.components.schemas.Enrolment.properties;
+    for (const field of ["idempotencyKey", "wayOutLine", "wayOutLink", "wayOutWhy", "refusal", "suspensionReadBack", "suspensionAttestation", "fingerprint", "email"]) {
+      assert.equal(field in enrolment, false, field);
+    }
+    assert.equal("query" in spec.components.schemas.ListKey.properties, false);
+    assert.match((spec.paths["/v1/lists"]?.get as { description?: string })?.description ?? "", /No required parameter/);
+    assert.match((spec.paths["/v1/lists"]?.get as { description?: string })?.description ?? "", /ceiling of 100/);
   });
 
   it("refuses to exist without a token long enough to be one", () => {
@@ -281,6 +324,90 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     assert.equal(listed.runs.length, 100);
     assert.equal((await rows("select count(*)::int as n from core.run where process_key = 'list.cap'"))[0].n, 101);
   });
+
+  it("lists a draft with the recipient, and withholds the body when the person opted out", async () => {
+    const { personId, experimentId, companyId } = await fixtures();
+    await call("POST", "/v1/drafts", { body: { experimentId, personId, step: 1, renderedSubject: "Hi", renderedBody: "Hello Ada", autonomyAfter: 5, actor: { type: "agent" } } });
+    const open = (await (await call("GET", `/v1/drafts?state=awaiting_review`)).json()) as {
+      drafts: { fullName: string; title: string; companyName: string; renderedBody: string; withheld?: string }[];
+    };
+    assert.equal(open.drafts.length, 1);
+    assert.deepEqual([open.drafts[0]!.fullName, open.drafts[0]!.title, open.drafts[0]!.companyName], ["Ada Example", "Engineer", "Example Co"]);
+    assert.equal(open.drafts[0]!.renderedBody, "Hello Ada");
+    assert.equal(open.drafts[0]!.withheld, undefined);
+
+    await client.query("update relations.person set opted_out_at = now() where id = $1", [personId]);
+    const closed = (await (await call("GET", `/v1/drafts?state=awaiting_review`)).json()) as {
+      drafts: { fullName: string; renderedBody?: string; renderedSubject?: string; withheld?: string }[];
+    };
+    assert.equal(closed.drafts[0]!.fullName, "Ada Example");
+    assert.equal(closed.drafts[0]!.withheld, "the person opted out");
+    assert.equal("renderedBody" in closed.drafts[0]!, false);
+    assert.equal("renderedSubject" in closed.drafts[0]!, false);
+
+    const byExperiment = (await (await call("GET", `/v1/experiments/${experimentId}/drafts`)).json()) as {
+      drafts: { withheld?: string; renderedBody?: string }[];
+    };
+    assert.equal(byExperiment.drafts[0]!.withheld, "the person opted out");
+    assert.equal("renderedBody" in byExperiment.drafts[0]!, false);
+    void companyId;
+  });
+
+  it("reads experiments, templates, lists and enrolments", async () => {
+    const { personId, experimentId, companyId } = await fixtures();
+    await rows("insert into acquisition.template (experiment_id, variant, step, channel, subject, body, delay_days) values ($1, 'a', 1, 'email', 'Hi', 'Body', 3)", [experimentId]);
+    const listed = (await (await call("GET", "/v1/experiments?status=running")).json()) as { experiments: { slug: string; lane: string; type: string }[] };
+    assert.equal(listed.experiments.length, 1);
+    assert.deepEqual([listed.experiments[0]!.slug, listed.experiments[0]!.type], ["e", "campaign"]);
+    assert.equal((await call("GET", "/v1/experiments?status=killed")).status, 200);
+    assert.equal(((await (await call("GET", "/v1/experiments?status=killed")).json()) as { experiments: unknown[] }).experiments.length, 0);
+    assert.equal((await call("GET", "/v1/experiments")).status, 400);
+
+    const byId = (await (await call("GET", `/v1/experiments/${experimentId}`)).json()) as { id: string; slug: string };
+    assert.deepEqual([byId.id, byId.slug], [experimentId, "e"]);
+    const bySlug = (await (await call("GET", "/v1/experiments/slug/e")).json()) as { id: string };
+    assert.equal(bySlug.id, experimentId);
+    assert.equal((await call("GET", "/v1/experiments/slug/missing")).status, 404);
+
+    const templates = (await (await call("GET", `/v1/experiments/${experimentId}/templates`)).json()) as {
+      templates: { id: string; variant: string; step: number; channel: string; subject: string; delayDays: number }[];
+    };
+    assert.deepEqual(
+      [templates.templates[0]!.variant, templates.templates[0]!.step, templates.templates[0]!.channel, templates.templates[0]!.subject, templates.templates[0]!.delayDays],
+      ["a", 1, "email", "Hi", 3],
+    );
+    assert.equal((await call("GET", "/v1/experiments/00000000-0000-4000-8000-000000000099/templates")).status, 404);
+
+    const [{ id: runId }] = await rows("insert into core.run (process_key, trigger, actor_type) values ('list.make', 'cli', 'system') returning id");
+    await rows("insert into relations.list (key, description, query, actor_type, run_id) values ('prospects', 'a list', '{}'::jsonb, 'system', $1)", [runId]);
+    await rows("insert into relations.list_member (list_id, person_id) select id, $1 from relations.list where key = 'prospects'", [personId]);
+    await rows("update relations.list set sealed_at = now() where key = 'prospects'");
+    await rows(
+      "insert into acquisition.enrolment (person_id, company_id, sequence_key, channel, idempotency_key, state, provider, actor_type) values ($1, $2, 'welcome', 'email', 'key-ada', 'enrolled', 'memory', 'system')",
+      [personId, companyId],
+    );
+
+    const lists = (await (await call("GET", "/v1/lists")).json()) as { lists: { key: string; description: string }[] };
+    assert.deepEqual(lists.lists.map((l) => l.key), ["prospects"]);
+    assert.equal("query" in (lists.lists[0] as object), false);
+
+    const members = (await (await call("GET", "/v1/lists/prospects/members")).json()) as {
+      members: { personId: string; fullName: string; title: string; companyName: string }[];
+    };
+    assert.deepEqual([members.members[0]!.fullName, members.members[0]!.title, members.members[0]!.companyName], ["Ada Example", "Engineer", "Example Co"]);
+    assert.equal("email" in (members.members[0] as object), false);
+
+    const personEnrolments = (await (await call("GET", `/v1/people/${personId}/enrolments`)).json()) as {
+      enrolments: { sequenceKey: string; state: string; idempotencyKey?: string }[];
+    };
+    assert.equal(personEnrolments.enrolments[0]!.sequenceKey, "welcome");
+    assert.equal("idempotencyKey" in personEnrolments.enrolments[0]!, false);
+
+    const listEnrolments = (await (await call("GET", "/v1/lists/prospects/enrolments")).json()) as { enrolments: { id: string }[] };
+    assert.equal(listEnrolments.enrolments.length, 1);
+    assert.equal((await call("GET", "/v1/lists/missing/members")).status, 404);
+    assert.equal((await call("GET", `/v1/people/00000000-0000-4000-8000-000000000099/enrolments`)).status, 404);
+  });
 });
 
 /** The catch on the request promise. Removing it leaves an unreadable URL unanswered. */
@@ -332,6 +459,43 @@ function capturing(run: () => Promise<void>): Promise<string[]> {
 
 const unreadable = (id: string) =>
   ["GET http://[ HTTP/1.1", "Host: 127.0.0.1", `Authorization: Bearer ${token}`, `x-vercel-id: ${id}`, "Connection: close", "", ""].join("\r\n");
+
+describe("a query that falls is not a refusal", () => {
+  it("reads the driver's code and message from the cause, not the SQL", () => {
+    const cause = Object.assign(new Error('column "failure_reason" does not exist'), { code: "42703" });
+    const wrapped = Object.assign(new Error('Failed query: select "failure_reason" from "acquisition"."draft"\nparams: awaiting_review,100'), { cause });
+    assert.deepEqual(queryFailure(wrapped), { code: "42703", message: 'column "failure_reason" does not exist' });
+  });
+
+  it("logs query with the code and message, and keeps Failed query off the line", () => {
+    const lines: string[] = [];
+    const previous = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      logQuery(
+        { method: "GET", url: "/v1/drafts?state=awaiting_review", headers: {} } as import("node:http").IncomingMessage,
+        500,
+        '42703 column "failure_reason" does not exist',
+        "host-query-1",
+      );
+    } finally {
+      console.log = previous;
+    }
+    assert.deepEqual(lines, ['query GET /v1/drafts 500 42703 column "failure_reason" does not exist host-query-1']);
+    assert.equal(lines[0]?.startsWith("refusal"), false);
+    assert.equal(lines[0]?.includes("Failed query"), false);
+  });
+
+  it("without reading the cause, the line would carry the SQL", () => {
+    const source = readFileSync(join(import.meta.dirname, "server.ts"), "utf8");
+    assert.match(source, /export function queryFailure/);
+    // The handler catch logs through queryFailure. The outer catch is for an
+    // unreadable request, not a falling query, and still uses answered.
+    assert.match(source, /const \{ code, message \} = queryFailure\(error\);\s*logQuery\(req, 500, `\$\{code\} \$\{message\}`, requestId\);/s);
+  });
+});
 
 describe("a refusal is one line, and the request is answered", () => {
   const deps = { db: {} as Database, fingerprints, domains, token };

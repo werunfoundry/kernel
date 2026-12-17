@@ -230,7 +230,7 @@ describe("the protected resource", () => {
     assert.equal(health.status, 401);
   });
 
-  it("challenges a request with no token, admits a verified one to the five tools, and refuses a different audience", async () => {
+  it("challenges a request with no token, admits a verified one to the read tools, and refuses a different audience", async () => {
     const signing = await key("k1");
     const host = await listen(() => ({ keys: [signing.jwk] }), ["RS256"]);
     const attestation: AttestationConfig = { issuer: host.origin, jwks: host.jwks, audience, scopes: [SCOPE] };
@@ -287,7 +287,8 @@ describe("the protected resource", () => {
     const names = (body.result?.tools ?? []).map((tool) => tool.name).sort();
     assert.deepEqual(names, tools.map((tool) => tool.name).sort());
     assert.equal(names.includes("approve"), false);
-    assert.equal(names.length, 5);
+    assert.equal(names.length, tools.length);
+    assert.ok(tools.length > 5);
 
     const opened = await post(`Bearer ${instance}`, "initialize");
     assert.equal(opened.status, 200);

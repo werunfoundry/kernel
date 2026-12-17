@@ -8,7 +8,9 @@
  *   time. It says the caller holds it — not who acts.
  * - **No person over a token.** An actor is attribution, declared by the
  *   caller (doctrine 5); any caller can declare any actor, so a request
- *   naming `human` is refused, and what only a person may do is not here.
+ *   naming `human` is refused, and what only a person may do is not here —
+ *   except an attested approve (0093): the attestation says who, and
+ *   `actorId` is that identity.
  * - **No event in.** Inbound is pulled (0017); nothing here receives a push.
  *
  * The protected-resource document is the exception to the bearer. It is
@@ -32,6 +34,7 @@ import { and, asc, desc, eq, inArray, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { draft, draftState, enrolment, template } from "@werunfoundry/acquisition/db/schema";
+import { approveAsPerson } from "@werunfoundry/acquisition/runtime/approve";
 import { propose } from "@werunfoundry/acquisition/runtime/draft";
 import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
 import type { DomainManifest } from "@werunfoundry/core/manifest/types";
@@ -46,7 +49,7 @@ const memberCompany = alias(company, "member_company");
 /** The person's employer, when the member is a person. */
 const personCompany = alias(company, "person_company");
 
-import type { AttestationConfig } from "./attest.js";
+import type { AttestationConfig, VerifiedClaims } from "./attest.js";
 import { resourceOf } from "./protected-resource.js";
 
 export interface ApiDeps {
@@ -58,14 +61,21 @@ export interface ApiDeps {
   token: string;
   /**
    * When the host names the four values, this surface publishes the
-   * protected-resource document. The entry forwards them. It does not
-   * decide (decision 0090).
+   * protected-resource document, and verifies an attestation for approve
+   * (0093). The entry forwards them. It does not decide (decision 0090).
    */
   attestation?: AttestationConfig;
 }
 
 type Reply = { status: number; body: unknown };
-type Handler = (deps: ApiDeps, req: { params: Record<string, string>; query: URLSearchParams; body: unknown }) => Promise<Reply>;
+type Handler = (
+  deps: ApiDeps,
+  req: { params: Record<string, string>; query: URLSearchParams; body: unknown; attestation?: VerifiedClaims },
+) => Promise<Reply>;
+
+/** The one write a person may do on this surface (0093). */
+export const APPROVE_PATH = "/v1/drafts/{id}/approve";
+export const isApproveRoute = (method: string, path: string) => method.toLowerCase() === "post" && path === APPROVE_PATH;
 
 export const MIN_TOKEN = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -444,6 +454,56 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
     },
   },
   {
+    method: "post",
+    path: APPROVE_PATH,
+    /**
+     * An attested approval (0093–0095). The attestation says who; the
+     * statement names the text and the subject's key. The instance bearer
+     * alone never reaches this handler.
+     */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) {
+        return {
+          status: 403,
+          body: { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)" },
+        };
+      }
+      const b = object(body);
+      const allowed = new Set(["renderedSubject", "renderedBody", "subjectKey"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if (!("renderedSubject" in b) || !("renderedBody" in b) || !("subjectKey" in b)) {
+        throw new BadRequest("renderedSubject, renderedBody and subjectKey are required");
+      }
+      if (b.renderedSubject !== null && typeof b.renderedSubject !== "string") throw new BadRequest("renderedSubject is a string or null");
+      if (typeof b.renderedBody !== "string") throw new BadRequest("renderedBody is a string");
+      if (typeof b.subjectKey !== "string" || b.subjectKey.trim() === "") throw new BadRequest("subjectKey is a string");
+
+      const draftId = uuid(params.id, "the draft id");
+      const [row] = await db
+        .select({ email: person.email, externalId: person.externalId })
+        .from(draft)
+        .innerJoin(person, eq(person.id, draft.personId))
+        .where(eq(draft.id, draftId));
+      if (!row) return { status: 404, body: { refused: "no such draft" } };
+      // The same label awaitingReview shows: email ?? externalId (0095).
+      const label = row.email ?? row.externalId;
+      if (!label || b.subjectKey.trim() !== label) {
+        return { status: 422, body: { refused: "the statement's subject key does not match" } };
+      }
+
+      const { runId, decided } = await approveAsPerson(db, {
+        draftId,
+        by: claims.sub,
+        trigger: "surface",
+        renderedSubject: b.renderedSubject,
+        renderedBody: b.renderedBody,
+      });
+      if (!decided.ok) return { status: 422, body: { refused: decided.refused, runId } };
+      const [approved] = await draftsOf(db, eq(draft.id, draftId));
+      return { status: 200, body: { runId, draft: draftView(approved!) } };
+    },
+  },
+  {
     method: "get",
     path: "/v1/people/{id}/enrolments",
     handler: async ({ db }, { params }) => {
@@ -584,6 +644,15 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
       ]
     : compiled;
 
+  // Loaded on the first approve that needs it. Absent the four values, jose is not.
+  let attestation: Promise<(token: string) => Promise<VerifiedClaims>> | undefined;
+  const verifyPresented = (token: string) => {
+    const config = deps.attestation;
+    if (!config) return undefined;
+    attestation ??= import("./attest.js").then((mod) => mod.createAttestation(config));
+    return attestation.then((verify) => verify(token));
+  };
+
   const send = (res: ServerResponse, reply: Reply) => {
     res.writeHead(reply.status, { "content-type": "application/json" });
     res.end(JSON.stringify(reply.body));
@@ -606,15 +675,44 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
       const method = (req.method ?? "GET").toLowerCase();
       const route = table.find((r) => r.method === method && r.pattern.test(url.pathname));
       // The document is what a client with no token reads. Every other route
-      // still requires the instance bearer, compared before the handler runs.
+      // still requires the instance bearer, compared before the handler runs —
+      // except approve, which needs a verified attestation (0093).
       if (resource && route?.path === resource.pathname) {
         const reply = await route.handler(deps, { params: {}, query: url.searchParams, body: undefined });
         return answered(reply.status, reply.body, "");
       }
 
-      const why = tokenRefusal(req.headers.authorization, expected);
-      if (why) return answered(401, { refused: "the instance's token is required" }, why);
-      if (!route) return answered(404, { refused: "no such operation" }, "no such operation");
+      if (!route) {
+        const why = tokenRefusal(req.headers.authorization, expected);
+        if (why) return answered(401, { refused: "the instance's token is required" }, why);
+        return answered(404, { refused: "no such operation" }, "no such operation");
+      }
+
+      let claims: VerifiedClaims | undefined;
+      if (isApproveRoute(route.method, route.path)) {
+        const header = req.headers.authorization;
+        const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+        // The instance bearer alone does not write human (0093).
+        if (!tokenRefusal(header, expected)) {
+          return answered(
+            403,
+            { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)" },
+            "instance token alone does not write a person",
+          );
+        }
+        if (!deps.attestation || presented.split(".").length !== 3) {
+          return answered(401, { refused: "the instance's token is required" }, "an attested approval needs a verified attestation");
+        }
+        try {
+          claims = await verifyPresented(presented);
+        } catch (error) {
+          return answered(401, { refused: "the instance's token is required" }, error instanceof Error ? error.message : "the attestation was refused");
+        }
+        if (!claims) return answered(401, { refused: "the instance's token is required" }, "an attested approval needs a verified attestation");
+      } else {
+        const why = tokenRefusal(req.headers.authorization, expected);
+        if (why) return answered(401, { refused: "the instance's token is required" }, why);
+      }
 
       let body: unknown;
       if (method === "post") {
@@ -633,7 +731,7 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
       }
       try {
         const params = (route.pattern.exec(url.pathname)?.groups ?? {}) as Record<string, string>;
-        const reply = await route.handler(deps, { params, query: url.searchParams, body });
+        const reply = await route.handler(deps, { params, query: url.searchParams, body, ...(claims ? { attestation: claims } : {}) });
         answered(reply.status, reply.body, reply.status >= 400 ? refusalReason(reply) : "");
       } catch (error) {
         if (error instanceof BadRequest) return answered(400, { refused: error.message }, error.message);

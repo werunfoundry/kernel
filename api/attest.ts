@@ -31,6 +31,8 @@ export type AttestationConfig = {
 export type VerifiedClaims = {
   iss: string;
   exp: number;
+  /** The identity the issuer signed. Written as actorId for an attested approve (0093). */
+  sub: string;
   aud?: string;
   scope?: string[];
 };
@@ -154,10 +156,14 @@ export function createAttestation(config: AttestationConfig): (token: string) =>
 
     const exp = payload.exp;
     const iss = payload.iss;
+    const sub = payload.sub;
     if (typeof iss !== "string" || typeof exp !== "number") throw new Error("the token was refused");
+    // The identity the issuer signed. Without it there is nobody to write as actorId.
+    if (typeof sub !== "string" || sub.trim() === "") throw new Error("the token carries no identity");
     return {
       iss,
       exp,
+      sub,
       ...(audience !== "" ? { aud: audience } : {}),
       ...(scopes.length > 0 ? { scope: scopes } : {}),
     };

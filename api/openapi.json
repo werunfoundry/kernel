@@ -3,12 +3,13 @@
   "info": {
     "title": "kernel",
     "version": "0.1.0",
-    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person: what only a person may do is not on this API."
+    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person — except an attested approve (0093): the attestation says who, and actorId is that identity."
   },
   "security": [{ "instanceToken": [] }],
   "components": {
     "securitySchemes": {
-      "instanceToken": { "type": "http", "scheme": "bearer", "description": "The instance's token, at least 32 characters." }
+      "instanceToken": { "type": "http", "scheme": "bearer", "description": "The instance's token, at least 32 characters. Approve needs a verified attestation instead (0093)." },
+      "attestation": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "An attestation the host's issuer signed. Required for approve; actorId is the verified sub (0093)." }
     },
     "schemas": {
       "Actor": {
@@ -287,7 +288,7 @@
       },
       "post": {
         "operationId": "proposeDraft",
-        "summary": "Propose a draft. It waits on its experiment's lane (decisions 0027, 0042); approving it is a person's act and is not on this API.",
+        "summary": "Propose a draft. It waits on its experiment's lane (decisions 0027, 0042). Approving it is POST /v1/drafts/{id}/approve, under a verified attestation (0093).",
         "requestBody": {
           "required": true,
           "content": {
@@ -319,6 +320,39 @@
           "401": { "description": "No token, or not the instance's." },
           "403": { "description": "A person was named as the actor.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } },
           "422": { "description": "The gate refused it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } }
+        }
+      }
+    },
+    "/v1/drafts/{id}/approve": {
+      "post": {
+        "operationId": "approveDraft",
+        "summary": "Approve one draft awaiting review. Needs a verified attestation; the statement names the text and the subject's key (decisions 0093–0095). The instance bearer alone does not write a person.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["renderedSubject", "renderedBody", "subjectKey"],
+                "properties": {
+                  "renderedSubject": { "type": ["string", "null"], "description": "The subject the approval covers. Null is the step sent without one; the key must be present." },
+                  "renderedBody": { "type": "string", "description": "The body the approval covers." },
+                  "subjectKey": { "type": "string", "description": "The subject's key given again: email ?? externalId, the same label awaitingReview shows (0095)." }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Approved. A run was opened with trigger surface and actorId from the verified sub.", "content": { "application/json": { "schema": { "type": "object", "properties": { "runId": { "type": "string", "format": "uuid" }, "draft": { "$ref": "#/components/schemas/Draft" } } } } } },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone, or no verified identity.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } },
+          "404": { "description": "No such draft." },
+          "422": { "description": "The subject key does not match, or the gate refused it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } }
         }
       }
     },

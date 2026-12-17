@@ -1,10 +1,11 @@
 /**
- * mcp — the kernel's read surface over Streamable HTTP (stateless).
+ * mcp — the kernel's surface over Streamable HTTP (stateless).
  *
  * The tool table sits beside `routes`. A tool names a route; the test holds
- * them equal for reads, and refuses a tool that is not a GET. The instance's
- * token is compared here, as `createApi` does: a shared bearer, not an
- * identity (decision 0090).
+ * them equal for the reads and for approve, and refuses any other write. The
+ * instance's token is compared here, as `createApi` does: a shared bearer,
+ * not an identity (decision 0090). Approve needs a verified attestation
+ * (0093); the instance bearer alone does not write a person.
  */
 
 import { createHash } from "node:crypto";
@@ -20,9 +21,10 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-import type { AttestationConfig } from "./attest.js";
+import type { AttestationConfig, VerifiedClaims } from "./attest.js";
 import { resourceOf } from "./protected-resource.js";
 import {
+  APPROVE_PATH,
   BadRequest,
   logQuery,
   logRefusal,
@@ -42,7 +44,8 @@ export type McpDeps = {
   /**
    * When the host names the four values, this surface verifies a presented
    * token itself. The entry does not (decision 0090). A verified token opens
-   * the reads. It does not open a write: this surface has no write.
+   * the reads. Approve needs that verification: the instance bearer alone
+   * does not write a person (0093).
    */
   attestation?: AttestationConfig;
 };
@@ -51,7 +54,7 @@ export type McpDeps = {
 export type McpTool = {
   name: string;
   description: string;
-  method: "get";
+  method: "get" | "post";
   path: string;
 };
 
@@ -75,18 +78,32 @@ export const tools: readonly McpTool[] = [
   { name: "list_list_members", description: "Members of one list, at most 100.", method: "get", path: "/v1/lists/{key}/members" },
   { name: "list_list_enrolments", description: "Enrolment state of the members of one list, at most 100.", method: "get", path: "/v1/lists/{key}/enrolments" },
   { name: "list_drafts", description: "Drafts in one state, oldest first, at most 100. Recipient name, title and company; rendered text withheld when the person opted out.", method: "get", path: "/v1/drafts" },
+  {
+    name: "approve",
+    description: "Approve one draft awaiting review. Needs a verified attestation; names the text and the subject's key (0093–0095).",
+    method: "post",
+    path: APPROVE_PATH,
+  },
   { name: "list_person_enrolments", description: "Enrolment state of one person, at most 100.", method: "get", path: "/v1/people/{id}/enrolments" },
   { name: "erasure_plan", description: "What erasure of one person would touch, without changing anything.", method: "get", path: "/v1/people/{id}/erasure" },
 ];
 
-/** Refuses a tool whose route is not a GET. The counter-witness removes only this check. */
-export function toolsAreReads(table: readonly { name: string; method: string }[]): void {
+/**
+ * A GET, or approve. Any other write is refused. The counter-witness removes
+ * only the approve name from the exception; another POST then passes a guard
+ * whose message still says « a GET, or approve ».
+ */
+export function toolsAreGetsOrApprove(table: readonly { name: string; method: string }[]): void {
   for (const t of table) {
-    if (t.method.toLowerCase() !== "get") {
-      throw new Error(`MCP tool ${t.name} points at ${t.method}; only GET is served`);
+    const allowed = t.method.toLowerCase() === "get" || (t.method.toLowerCase() === "post" && t.name === "approve");
+    if (!allowed) {
+      throw new Error(`MCP tool ${t.name} points at ${t.method}; a GET, or approve`);
     }
   }
 }
+
+/** @deprecated Prefer toolsAreGetsOrApprove. Kept so a strip of the old name still finds the guard. */
+export const toolsAreReads = toolsAreGetsOrApprove;
 
 type Reply = { status: number; body: unknown; queryFailed?: string };
 
@@ -94,6 +111,7 @@ async function invoke(
   deps: McpDeps,
   tool: McpTool,
   args: Record<string, unknown>,
+  claims?: VerifiedClaims,
 ): Promise<Reply> {
   const route = routes.find((r) => r.method === tool.method && r.path === tool.path);
   if (!route) throw new Error(`MCP tool ${tool.name} has no route ${tool.method} ${tool.path}`);
@@ -106,10 +124,21 @@ async function invoke(
   if (tool.path === "/v1/experiments" && typeof args.status === "string") query.set("status", args.status);
   if (tool.path === "/v1/drafts" && typeof args.state === "string") query.set("state", args.state);
   if (tool.path === "/v1/experiments/{id}/drafts" && typeof args.state === "string") query.set("state", args.state);
-  // Handlers that need ApiDeps.token never run here: every tool is a GET, and
-  // GET handlers do not read the token. Pass the surface's own so the type holds.
+  const body =
+    tool.name === "approve"
+      ? {
+          renderedSubject: args.renderedSubject,
+          renderedBody: args.renderedBody,
+          subjectKey: args.subjectKey,
+        }
+      : undefined;
   try {
-    return await route.handler({ ...deps } as ApiDeps, { params, query, body: undefined });
+    return await route.handler({ ...deps } as ApiDeps, {
+      params,
+      query,
+      body,
+      ...(claims ? { attestation: claims } : {}),
+    });
   } catch (error) {
     if (error instanceof BadRequest) return { status: 400, body: { refused: error.message } };
     const { code, message } = queryFailure(error);
@@ -147,10 +176,10 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
   const expected = digest(deps.token);
   const resource = resourceOf(deps.attestation);
   const challenge = resource ? `Bearer resource_metadata="${resource.url}"` : undefined;
-  toolsAreReads(tools);
+  toolsAreGetsOrApprove(tools);
   // Loaded on the first presented token, and kept: the key set is remembered
   // for the life of this surface. Absent the four values, `jose` is not loaded.
-  let attestation: Promise<(token: string) => Promise<unknown>> | undefined;
+  let attestation: Promise<(token: string) => Promise<VerifiedClaims>> | undefined;
   const verifyPresented = (token: string) => {
     const config = deps.attestation;
     if (!config) return undefined;
@@ -170,7 +199,7 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
       res.end(JSON.stringify({ refused, requestId }));
     };
 
-    function serve() {
+    function serve(claims?: VerifiedClaims) {
       const show = (reply: Reply) => {
         if (reply.queryFailed) {
           logQuery(req, 500, reply.queryFailed, requestId);
@@ -265,6 +294,29 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
         );
 
         server.registerTool(
+          "approve",
+          {
+            description: toolOf("approve").description,
+            inputSchema: {
+              id: z.string().uuid(),
+              renderedSubject: z.string().nullable(),
+              renderedBody: z.string(),
+              subjectKey: z.string(),
+            },
+          },
+          async ({ id, renderedSubject, renderedBody, subjectKey }) => {
+            // The instance bearer alone does not write a person (0093).
+            if (!claims) {
+              return show({
+                status: 403,
+                body: { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)", requestId },
+              });
+            }
+            return show(await invoke(deps, toolOf("approve"), { id, renderedSubject, renderedBody, subjectKey }, claims));
+          },
+        );
+
+        server.registerTool(
           "list_person_enrolments",
           { description: toolOf("list_person_enrolments").description, inputSchema: { id: z.string().uuid() } },
           async ({ id }) => show(await invoke(deps, toolOf("list_person_enrolments"), { id })),
@@ -298,17 +350,19 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
       const header = req.headers.authorization;
       const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
       // A token in three parts is an attestation, when the host named the four
-      // values. A verified one opens the same reads the instance bearer opens.
+      // values. A verified one opens the same reads the instance bearer opens,
+      // and is the only proof that opens approve.
       const verification = deps.attestation && presented.split(".").length === 3 ? verifyPresented(presented) : undefined;
       if (verification) {
         void verification.then(
-          () => serve(),
+          (claims) => serve(claims),
           (error: unknown) => refuse(401, "the instance's token is required", error instanceof Error ? error.message : why),
         );
         return;
       }
       return refuse(401, "the instance's token is required", why);
     }
+    // Instance bearer: reads yes, approve no (claims stay undefined).
     serve();
   };
 }

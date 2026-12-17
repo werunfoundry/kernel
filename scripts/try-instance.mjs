@@ -360,6 +360,8 @@ try {
     const draftScript = `
       import { boot } from "@werunfoundry/core/runtime/boot";
       import { connect } from "@werunfoundry/core/runtime/connect";
+      import { eq } from "drizzle-orm";
+      import { draft } from "@werunfoundry/acquisition/db/schema";
       import { approve } from "@werunfoundry/acquisition/runtime/draft";
       import { draftFromList } from "@werunfoundry/acquisition/runtime/send";
       const root = process.cwd();
@@ -368,7 +370,11 @@ try {
       const { db, end } = await connect(process.env.DATABASE_URL, root, "try-draft");
       const actor = { type: "agent", id: "a drafting agent" };
       const drafted = await draftFromList(db, booted.fingerprints, { listKey: "sourced", experimentId: ${JSON.stringify(experimentId)}, templateId: ${JSON.stringify(templateId)}, compose: (_p, t) => ({ subject: t.subject, body: t.body }), gate: { autonomyAfter: 5 }, dryRun: false, trigger: "cli", actor });
-      for (const d of drafted.drafted) await approve(db, d.draftId, { by: "an operator" }, { actor: { type: "human", id: "an operator" } });
+      for (const d of drafted.drafted) {
+        if (!d.draftId) continue;
+        const [row] = await db.select({ renderedSubject: draft.renderedSubject, renderedBody: draft.renderedBody }).from(draft).where(eq(draft.id, d.draftId));
+        await approve(db, d.draftId, { by: "an operator", renderedSubject: row.renderedSubject, renderedBody: row.renderedBody ?? "" }, { actor: { type: "human", id: "an operator" } });
+      }
       await end();
       console.log(JSON.stringify({ drafted: drafted.drafted.map((d) => d.outcome) }));
     `;

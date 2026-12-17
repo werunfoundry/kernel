@@ -179,27 +179,42 @@ export async function propose(db: Database, fingerprints: Fingerprinter, input: 
 }
 
 /**
- * A human approves a draft awaiting review, with the text as they want it
- * sent. A text different from the proposed one is an edit: the draft says
- * so, and the experiment's streak goes back to zero.
+ * A human approves a draft awaiting review, with the text the approval names
+ * (0094). Omitting the subject or the body is a refusal — an approval names
+ * the text it covers. A null subject is the step sent without one. A text
+ * different from the row at the lock is an edit: the draft says so, and the
+ * experiment's streak goes back to zero.
  */
 export async function approve(
   db: Database,
   draftId: string,
-  review: { by: string; renderedSubject?: string; renderedBody?: string },
+  review: { by: string; renderedSubject: string | null; renderedBody: string },
   attribution: Attribution,
 ): Promise<Decided> {
   if (!review.by.trim()) return { ok: false, refused: "an approval says who gave it" };
   // The lane approves through `propose`; anything else that approves is a person.
   if (attribution.actor.type !== "human") return { ok: false, refused: "only a human approves a draft; an earned lane approves it when it is proposed" };
+  // !== undefined, not ??: a null subject is said on purpose. An omission is not.
+  if (!("renderedSubject" in review) || review.renderedSubject === undefined) {
+    return { ok: false, refused: "an approval names the text it covers" };
+  }
+  if (!("renderedBody" in review) || review.renderedBody === undefined) {
+    return { ok: false, refused: "an approval names the text it covers" };
+  }
+  if (typeof review.renderedBody !== "string") {
+    return { ok: false, refused: "an approval names the text it covers" };
+  }
+  if (review.renderedSubject !== null && typeof review.renderedSubject !== "string") {
+    return { ok: false, refused: "an approval names the text it covers" };
+  }
   return db.transaction(async (tx) => {
     const current = await locked(tx, draftId);
     if (!current) return { ok: false, refused: "no such draft" };
     if (current.state !== "awaiting_review") return { ok: false, refused: `a ${current.state} draft is not awaiting review` };
     await laneOf(tx, current.experimentId); // serialises reviews of one experiment
 
-    const subject = review.renderedSubject ?? current.renderedSubject;
-    const body = review.renderedBody ?? current.renderedBody;
+    const subject = review.renderedSubject;
+    const body = review.renderedBody;
     const edited = subject !== current.renderedSubject || body !== current.renderedBody;
     const [approved] = await tx
       .update(draft)

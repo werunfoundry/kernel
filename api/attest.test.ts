@@ -69,7 +69,11 @@ async function sign(privateKey: Pair["privateKey"], issuer: string, claims: Reco
   return jwt.sign(privateKey);
 }
 
-const checked = (issuer: string, exp: number, extra: Partial<VerifiedClaims> = {}): VerifiedClaims => ({ iss: issuer, exp, ...extra });
+const checked = (issuer: string, exp: number, extra: Partial<VerifiedClaims> & Pick<VerifiedClaims, "sub">): VerifiedClaims => ({
+  iss: issuer,
+  exp,
+  ...extra,
+});
 
 describe("two issuers, one verifier", () => {
   it("accepts each issuer from its own keys", async () => {
@@ -84,9 +88,9 @@ describe("two issuers, one verifier", () => {
     const claimsB = await verify({ issuer: right.origin, jwks: right.jwks, audience: "audience-b", scopes: ["act.other"] })(tokenB);
     assert.equal(typeof claimsA.exp, "number");
     assert.equal(typeof claimsB.exp, "number");
-    assert.deepEqual(claimsA, checked(left.origin, claimsA.exp, { aud: "audience-a", scope: [SCOPE] }));
-    assert.deepEqual(claimsB, checked(right.origin, claimsB.exp, { aud: "audience-b", scope: ["act.other"] }));
-    assert.equal("sub" in claimsA || "role" in claimsA, false);
+    assert.deepEqual(claimsA, checked(left.origin, claimsA.exp, { sub: "person-a", aud: "audience-a", scope: [SCOPE] }));
+    assert.deepEqual(claimsB, checked(right.origin, claimsB.exp, { sub: "person-b", aud: "audience-b", scope: ["act.other"] }));
+    assert.equal("role" in claimsA, false);
   });
 });
 
@@ -165,7 +169,7 @@ describe("each guard falls alone", () => {
     published.current = [next.jwk];
     const rotated = await sign(next.privateKey, host.origin, { scope: SCOPE, aud: "audience", sub: "person" }, "k2");
     const second = await verify(rotated);
-    assert.deepEqual(second, checked(host.origin, second.exp, { aud: "audience", scope: [SCOPE] }));
+    assert.deepEqual(second, checked(host.origin, second.exp, { sub: "person", aud: "audience", scope: [SCOPE] }));
     assert.equal(host.hits.jwks, 2);
     assert.equal(host.hits.discovery, 1);
     assert.ok(signing.jwk.kid === "k1");
@@ -183,8 +187,18 @@ describe("the configuration", () => {
     );
     assert.equal(host.hits.jwks, 0);
     const claims = await createAttestation({ issuer: host.origin, jwks: host.jwks, issuerAlone: true })(token);
-    assert.deepEqual(claims, checked(host.origin, claims.exp));
-    assert.equal("aud" in claims || "scope" in claims || "sub" in claims, false);
+    assert.deepEqual(claims, checked(host.origin, claims.exp, { sub: "person" }));
+    assert.equal("aud" in claims || "scope" in claims, false);
+  });
+
+  it("refuses a token that carries no identity", async () => {
+    const signing = await key("k1");
+    const host = await listen(() => ({ keys: [signing.jwk] }), ["RS256"]);
+    const token = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: "audience" }, "k1");
+    await assert.rejects(
+      createAttestation({ issuer: host.origin, jwks: host.jwks, audience: "audience", scopes: [SCOPE] })(token),
+      /the token carries no identity/,
+    );
   });
 });
 
@@ -280,13 +294,13 @@ describe("the protected resource", () => {
     assert.equal(wrongStatus, 401);
     assert.match(lines.join("\n"), /the audience is not the one named/);
 
-    const jwt = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: audience }, "k1");
+    const jwt = await sign(signing.privateKey, host.origin, { scope: SCOPE, aud: audience, sub: "person" }, "k1");
     const listed = await post(`Bearer ${jwt}`, "tools/list");
     assert.equal(listed.status, 200, await listed.clone().text());
     const body = (await listed.json()) as { result?: { tools?: { name: string }[] } };
     const names = (body.result?.tools ?? []).map((tool) => tool.name).sort();
     assert.deepEqual(names, tools.map((tool) => tool.name).sort());
-    assert.equal(names.includes("approve"), false);
+    assert.equal(names.includes("approve"), true);
     assert.equal(names.length, tools.length);
     assert.ok(tools.length > 5);
 

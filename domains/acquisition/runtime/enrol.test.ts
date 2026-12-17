@@ -285,7 +285,7 @@ async function seed(listKey = "the-list"): Promise<string> {
       if (drafted.has(personId)) continue;
       const proposed = await propose(db, register, { experimentId: campaign.experimentId, personId, step: 1, templateId: campaign.templateId, renderedSubject: `Hello ${p.name}`, renderedBody: `For ${p.name}.` }, { actor: { type: "agent", id: "a drafting agent" } }, { autonomyAfter: 5 });
       assert.ok(proposed.ok, JSON.stringify(proposed));
-      assert.ok((await approve(db, proposed.draft.id, { by: "an operator" }, human)).ok);
+      assert.ok((await approve(db, proposed.draft.id, { by: "an operator", renderedSubject: proposed.draft.renderedSubject, renderedBody: proposed.draft.renderedBody ?? "" }, human)).ok);
       drafted.add(personId);
     }
   }

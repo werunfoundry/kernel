@@ -218,7 +218,7 @@ async function drafted(experimentId: string, personId: string, templates: string
   for (const [i, templateId] of templates.entries()) {
     const p = await propose(db, register, { experimentId, personId, step: i + 1, templateId, ...(i === 0 ? { renderedSubject: "Hello Ada" } : {}), renderedBody: `Step ${i + 1}, for Ada.` }, { actor: { type: "agent", id: "a drafting agent" } }, { autonomyAfter: 5 });
     assert.ok(p.ok, JSON.stringify(p));
-    if (approved[i]) assert.ok((await approve(db, p.draft.id, { by: "an operator" }, human)).ok);
+    if (approved[i]) assert.ok((await approve(db, p.draft.id, { by: "an operator", renderedSubject: p.draft.renderedSubject, renderedBody: p.draft.renderedBody ?? "" }, human)).ok);
     ids.push(p.draft.id);
   }
   return ids;

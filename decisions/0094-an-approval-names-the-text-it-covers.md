@@ -1,5 +1,9 @@
 # 0094 — An approval names the text it covers
 
+> Built by #196: `approve` refuses an omitted subject or body; a null
+> subject is said on purpose. The named text is compared to the locked
+> row. `approveAsPerson` and `kernel-approve` pass the text just shown.
+
 Completes [0027](0027-a-draft-waits-on-its-lane.md) and
 [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md).
 

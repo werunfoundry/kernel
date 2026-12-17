@@ -100,6 +100,19 @@ describe("the run recorder", { skip: url ? false : "TEST_DATABASE_URL is not set
     assert.ok(row?.finishedAt instanceof Date);
   });
 
+  it("records a run reached as surface (0096)", async () => {
+    // After the migrations applied in `before` — including ADD VALUE — so this
+    // insert is not in the same transaction as that ADD.
+    const open = await openRun(db, {
+      processKey: "test.surface",
+      trigger: "surface",
+      actor: { type: "human", id: "someone" },
+      dryRun: false,
+    });
+    assert.equal((await read(open.id))?.trigger, "surface");
+    await open.finish({ status: "succeeded" });
+  });
+
   it("keeps the first outcome when something finishes twice", async () => {
     const open = await openRun(db, {
       processKey: "test.twice",

@@ -1,0 +1,1 @@
+ALTER TYPE "core"."trigger_kind" ADD VALUE 'surface';

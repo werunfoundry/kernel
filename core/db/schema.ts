@@ -37,6 +37,9 @@ export const triggerKind = core.enum("trigger_kind", [
   "cron",
   "cli",
   "manual",
+  // A person's act reached through a network surface (0096). Not who: the
+  // attestation says who. Not `cli` or `manual`: those do not name that channel.
+  "surface",
 ]);
 
 export const runStatus = core.enum("run_status", [

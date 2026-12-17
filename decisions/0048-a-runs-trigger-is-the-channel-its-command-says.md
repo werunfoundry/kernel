@@ -1,5 +1,8 @@
 # 0048 — A run's trigger is the channel its command says
 
+> Completed by [0096](0096-a-persons-act-on-a-network-surface-is-reached-as-surface.md):
+> a person's act on a network surface is reached as `surface`.
+
 Completes [0047](0047-a-persons-acts-are-commands-at-a-terminal.md), and
 corrects a fact it states.
 

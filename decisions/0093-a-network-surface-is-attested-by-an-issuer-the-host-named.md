@@ -8,6 +8,11 @@
 > the subject's key is given again in the statement the attestation covers,
 > beside the verified identity. The attestation says who. It does not
 > contain the key.
+>
+> Built by #196: the route `POST /v1/drafts/{id}/approve`, HTTP and MCP,
+> opens its run with trigger `surface`, writes `human` from the verified
+> `sub`, and compares the statement's subject key. Doctrine §5 was already
+> amended by 0095; the channel is 0096.
 
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The proof of an attended exchange, on a surface that is not a terminal, is no

@@ -1,5 +1,10 @@
 # 0095 — An attestation does not carry the subject's key
 
+> Built by #196: the subject's key is in the statement (`subjectKey`),
+> compared to `email ?? externalId`. The attestation returns the verified
+> `sub` and does not carry the key. The approve route and MCP tool are
+> built on this.
+
 Supersedes in part [0093](0093-a-network-surface-is-attested-by-an-issuer-the-host-named.md).
 The subject's key is given a second time in the statement the attestation
 covers, beside the verified identity, after the exchange has shown the

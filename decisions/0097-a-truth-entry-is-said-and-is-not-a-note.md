@@ -1,5 +1,10 @@
 # 0097 — A truth entry is said, and is not a note
 
+> Built by #197: the entry form, validation, load of `*.entry.yaml`, and
+> `composeEntries`. The ninety-day envelope warning stays off entries. The
+> run warning, the readable experiment result, a command that adds an
+> entry, and instance files remain in *Not built yet*.
+
 ## What was found
 
 On `main` at `8921814`.

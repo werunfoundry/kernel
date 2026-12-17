@@ -20,21 +20,31 @@
  * A refusal is one line: method, path, status, reason, and a request id.
  * The same id is in the body. The line carries the reason and nothing else —
  * not the token, not a key, not a person's data.
+ *
+ * A query that falls is not a refusal. Its line is `query`, and it carries
+ * the driver's code and message — the column, the SQLSTATE — never the SQL.
  */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
-import { run } from "@werunfoundry/core/db/schema";
+import { draft, draftState, enrolment, template } from "@werunfoundry/acquisition/db/schema";
+import { propose } from "@werunfoundry/acquisition/runtime/draft";
+import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
 import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import { NOT_REACHED, planErasure } from "@werunfoundry/core/runtime/erase";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
-import { draft, draftState } from "@werunfoundry/acquisition/db/schema";
-import { propose } from "@werunfoundry/acquisition/runtime/draft";
+import { company, list, listMember, person } from "@werunfoundry/relations/db/schema";
 import { OPT_OUT_AFTER_ERASURE } from "@werunfoundry/relations/runtime/record";
+
+/** A member's own company row, distinct from the person's employer. */
+const memberCompany = alias(company, "member_company");
+/** The person's employer, when the member is a person. */
+const personCompany = alias(company, "person_company");
 
 import type { AttestationConfig } from "./attest.js";
 import { resourceOf } from "./protected-resource.js";
@@ -61,7 +71,7 @@ export const MIN_TOKEN = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_BODY = 1_000_000;
 
-class BadRequest extends Error {}
+export class BadRequest extends Error {}
 
 const object = (body: unknown): Record<string, unknown> => {
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new BadRequest("the body is a JSON object");
@@ -89,16 +99,103 @@ function actorOf(v: unknown): { type: "agent" | "system"; id?: string } | Reply 
   return { type: a.type, ...(typeof a.id === "string" ? { id: a.id } : {}) };
 }
 
-const draftView = (d: typeof draft.$inferSelect) => ({
-  id: d.id,
-  experimentId: d.experimentId,
-  personId: d.personId,
-  step: d.step,
-  state: d.state,
-  renderedSubject: d.renderedSubject,
-  renderedBody: d.renderedBody,
-  decidedBy: d.decidedBy,
+type DraftRow = {
+  id: string;
+  experimentId: string;
+  personId: string;
+  step: number;
+  state: (typeof draftState.enumValues)[number];
+  renderedSubject: string | null;
+  renderedBody: string | null;
+  decidedBy: string | null;
+  fullName: string | null;
+  title: string | null;
+  companyName: string | null;
+  optedOutAt: Date | null;
+};
+
+/**
+ * A draft as the surface shows it. The recipient's name, title and company
+ * are on every line. The rendered subject and body are withheld when the
+ * person has opted out — a correction of the published list route, not a
+ * side effect of a new one.
+ */
+const draftView = (d: DraftRow) => {
+  const base = {
+    id: d.id,
+    experimentId: d.experimentId,
+    personId: d.personId,
+    step: d.step,
+    state: d.state,
+    fullName: d.fullName,
+    title: d.title,
+    companyName: d.companyName,
+    decidedBy: d.decidedBy,
+  };
+  if (d.optedOutAt) return { ...base, withheld: "the person opted out" as const };
+  return { ...base, renderedSubject: d.renderedSubject, renderedBody: d.renderedBody };
+};
+
+const draftSelect = {
+  id: draft.id,
+  experimentId: draft.experimentId,
+  personId: draft.personId,
+  step: draft.step,
+  state: draft.state,
+  renderedSubject: draft.renderedSubject,
+  renderedBody: draft.renderedBody,
+  decidedBy: draft.decidedBy,
+  fullName: person.fullName,
+  title: person.title,
+  companyName: personCompany.name,
+  optedOutAt: person.optedOutAt,
+};
+
+async function draftsOf(db: Database, where: SQL | undefined) {
+  const q = db
+    .select(draftSelect)
+    .from(draft)
+    .innerJoin(person, eq(draft.personId, person.id))
+    .leftJoin(personCompany, eq(person.companyId, personCompany.id))
+    .$dynamic();
+  return (where ? q.where(where) : q).orderBy(asc(draft.createdAt), asc(draft.id)).limit(100);
+}
+
+const experimentView = (e: { id: string; slug: string; status: string; lane: string; type: string }) => ({
+  id: e.id,
+  slug: e.slug,
+  status: e.status,
+  lane: e.lane,
+  type: e.type,
 });
+
+const enrolmentView = (e: {
+  id: string;
+  personId: string | null;
+  companyId: string | null;
+  sequenceKey: string;
+  channel: string;
+  state: string;
+  enrolledAt: Date | null;
+}) => ({
+  id: e.id,
+  personId: e.personId,
+  companyId: e.companyId,
+  sequenceKey: e.sequenceKey,
+  channel: e.channel,
+  state: e.state,
+  enrolledAt: e.enrolledAt,
+});
+
+const enrolmentSelect = {
+  id: enrolment.id,
+  personId: enrolment.personId,
+  companyId: enrolment.companyId,
+  sequenceKey: enrolment.sequenceKey,
+  channel: enrolment.channel,
+  state: enrolment.state,
+  enrolledAt: enrolment.enrolledAt,
+};
 
 export const routes: { method: string; path: string; handler: Handler }[] = [
   { method: "get", path: "/v1/health", handler: async () => ({ status: 200, body: { ok: true } }) },
@@ -145,16 +242,172 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
   },
   {
     method: "get",
+    path: "/v1/experiments",
+    handler: async ({ db }, { query }) => {
+      const status = query.get("status");
+      if (!status || !(experimentStatus.enumValues as readonly string[]).includes(status)) {
+        throw new BadRequest(`status is one of ${experimentStatus.enumValues.join(", ")}`);
+      }
+      const rows = await db
+        .select({ id: experiment.id, slug: experiment.slug, status: experiment.status, lane: experiment.lane, type: experiment.type })
+        .from(experiment)
+        .where(eq(experiment.status, status as (typeof experimentStatus.enumValues)[number]))
+        .orderBy(asc(experiment.slug), asc(experiment.id))
+        .limit(100);
+      return { status: 200, body: { experiments: rows.map(experimentView) } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/experiments/{id}",
+    handler: async ({ db }, { params }) => {
+      const [row] = await db
+        .select({ id: experiment.id, slug: experiment.slug, status: experiment.status, lane: experiment.lane, type: experiment.type })
+        .from(experiment)
+        .where(eq(experiment.id, uuid(params.id, "the experiment id")));
+      if (!row) return { status: 404, body: { refused: "no such experiment" } };
+      return { status: 200, body: experimentView(row) };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/experiments/slug/{slug}",
+    handler: async ({ db }, { params }) => {
+      const slug = params.slug;
+      if (!slug) throw new BadRequest("slug is required");
+      const [row] = await db
+        .select({ id: experiment.id, slug: experiment.slug, status: experiment.status, lane: experiment.lane, type: experiment.type })
+        .from(experiment)
+        .where(eq(experiment.slug, slug));
+      if (!row) return { status: 404, body: { refused: "no such experiment" } };
+      return { status: 200, body: experimentView(row) };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/experiments/{id}/templates",
+    handler: async ({ db }, { params }) => {
+      const experimentId = uuid(params.id, "the experiment id");
+      const [exp] = await db.select({ id: experiment.id }).from(experiment).where(eq(experiment.id, experimentId));
+      if (!exp) return { status: 404, body: { refused: "no such experiment" } };
+      const rows = await db
+        .select({
+          id: template.id,
+          variant: template.variant,
+          step: template.step,
+          channel: template.channel,
+          subject: template.subject,
+          delayDays: template.delayDays,
+        })
+        .from(template)
+        .where(eq(template.experimentId, experimentId))
+        .orderBy(asc(template.variant), asc(template.step), asc(template.id))
+        .limit(100);
+      return { status: 200, body: { templates: rows } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/experiments/{id}/drafts",
+    handler: async ({ db }, { params, query }) => {
+      const experimentId = uuid(params.id, "the experiment id");
+      const [exp] = await db.select({ id: experiment.id }).from(experiment).where(eq(experiment.id, experimentId));
+      if (!exp) return { status: 404, body: { refused: "no such experiment" } };
+      const state = query.get("state");
+      if (state !== null && state !== "" && !(draftState.enumValues as readonly string[]).includes(state)) {
+        throw new BadRequest(`state is one of ${draftState.enumValues.join(", ")}`);
+      }
+      const where =
+        state && (draftState.enumValues as readonly string[]).includes(state)
+          ? and(eq(draft.experimentId, experimentId), eq(draft.state, state as (typeof draftState.enumValues)[number]))
+          : eq(draft.experimentId, experimentId);
+      const rows = await draftsOf(db, where);
+      return { status: 200, body: { drafts: rows.map(draftView) } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/lists",
+    handler: async ({ db }) => {
+      const rows = await db
+        .select({ key: list.key, description: list.description, sealedAt: list.sealedAt })
+        .from(list)
+        .orderBy(asc(list.key))
+        .limit(100);
+      return { status: 200, body: { lists: rows } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/lists/{key}/members",
+    handler: async ({ db }, { params }) => {
+      const key = params.key;
+      if (!key) throw new BadRequest("key is required");
+      const [row] = await db.select({ id: list.id }).from(list).where(eq(list.key, key));
+      if (!row) return { status: 404, body: { refused: "no such list" } };
+      const members = await db
+        .select({
+          id: listMember.id,
+          personId: listMember.personId,
+          companyId: listMember.companyId,
+          fullName: person.fullName,
+          title: person.title,
+          personCompanyName: personCompany.name,
+          memberCompanyName: memberCompany.name,
+        })
+        .from(listMember)
+        .leftJoin(person, eq(listMember.personId, person.id))
+        .leftJoin(personCompany, eq(person.companyId, personCompany.id))
+        .leftJoin(memberCompany, eq(listMember.companyId, memberCompany.id))
+        .where(eq(listMember.listId, row.id))
+        .orderBy(asc(listMember.id))
+        .limit(100);
+      return {
+        status: 200,
+        body: {
+          members: members.map((m) =>
+            m.personId
+              ? { personId: m.personId, fullName: m.fullName, title: m.title, companyName: m.personCompanyName }
+              : { companyId: m.companyId, companyName: m.memberCompanyName },
+          ),
+        },
+      };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/lists/{key}/enrolments",
+    handler: async ({ db }, { params }) => {
+      const key = params.key;
+      if (!key) throw new BadRequest("key is required");
+      const [row] = await db.select({ id: list.id }).from(list).where(eq(list.key, key));
+      if (!row) return { status: 404, body: { refused: "no such list" } };
+      const members = await db
+        .select({ personId: listMember.personId, companyId: listMember.companyId })
+        .from(listMember)
+        .where(eq(listMember.listId, row.id));
+      const personIds = members.map((m) => m.personId).filter((id): id is string => id !== null);
+      const companyIds = members.map((m) => m.companyId).filter((id): id is string => id !== null);
+      if (personIds.length === 0 && companyIds.length === 0) return { status: 200, body: { enrolments: [] } };
+      const clauses: SQL[] = [];
+      if (personIds.length > 0) clauses.push(inArray(enrolment.personId, personIds));
+      if (companyIds.length > 0) clauses.push(inArray(enrolment.companyId, companyIds));
+      const rows = await db
+        .select(enrolmentSelect)
+        .from(enrolment)
+        .where(clauses.length === 1 ? clauses[0]! : or(...clauses))
+        .orderBy(asc(enrolment.id))
+        .limit(100);
+      return { status: 200, body: { enrolments: rows.map(enrolmentView) } };
+    },
+  },
+  {
+    method: "get",
     path: "/v1/drafts",
     handler: async ({ db }, { query }) => {
       const state = query.get("state");
       if (!state || !(draftState.enumValues as readonly string[]).includes(state)) throw new BadRequest(`state is one of ${draftState.enumValues.join(", ")}`);
-      const rows = await db
-        .select()
-        .from(draft)
-        .where(and(eq(draft.state, state as (typeof draftState.enumValues)[number])))
-        .orderBy(asc(draft.createdAt))
-        .limit(100);
+      const rows = await draftsOf(db, eq(draft.state, state as (typeof draftState.enumValues)[number]));
       return { status: 200, body: { drafts: rows.map(draftView) } };
     },
   },
@@ -186,7 +439,24 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
         },
       );
       if (!proposed.ok) return { status: 422, body: { refused: proposed.refused } };
-      return { status: 201, body: { outcome: proposed.outcome, draft: draftView(proposed.draft) } };
+      const [row] = await draftsOf(db, eq(draft.id, proposed.draft.id));
+      return { status: 201, body: { outcome: proposed.outcome, draft: draftView(row!) } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/people/{id}/enrolments",
+    handler: async ({ db }, { params }) => {
+      const personId = uuid(params.id, "the person id");
+      const [exists] = await db.select({ id: person.id }).from(person).where(eq(person.id, personId));
+      if (!exists) return { status: 404, body: { refused: "no such person" } };
+      const rows = await db
+        .select(enrolmentSelect)
+        .from(enrolment)
+        .where(eq(enrolment.personId, personId))
+        .orderBy(asc(enrolment.id))
+        .limit(100);
+      return { status: 200, body: { enrolments: rows.map(enrolmentView) } };
     },
   },
   {
@@ -237,22 +507,51 @@ export function requestIdOf(req: IncomingMessage): string {
   return randomUUID();
 }
 
-/** One line. The reason is the refusal: a connection string, a bearer, or an address is not. */
-export function logRefusal(req: IncomingMessage, status: number, reason: string, requestId: string): void {
-  const method = (req.method ?? "GET").toUpperCase();
-  let path = "(unparsed)";
-  try {
-    path = new URL(req.url ?? "/", "http://localhost").pathname;
-  } catch {
-    // The request that could not be parsed has no path. The reason says so.
-  }
-  const safe = reason
+function redact(reason: string): string {
+  return reason
     .replace(/postgres(?:ql)?:\/\/\S+/gi, "postgresql://redacted")
     .replace(/\bBearer\s+\S+/g, "Bearer redacted")
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted]")
     .replace(/[\r\n]+/g, " ")
     .slice(0, 300);
-  console.log(`refusal ${method} ${path} ${status} ${safe} ${requestId}`);
+}
+
+function pathOf(req: IncomingMessage): string {
+  try {
+    return new URL(req.url ?? "/", "http://localhost").pathname;
+  } catch {
+    return "(unparsed)";
+  }
+}
+
+/** One line. The reason is the refusal: a connection string, a bearer, or an address is not. */
+export function logRefusal(req: IncomingMessage, status: number, reason: string, requestId: string): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  console.log(`refusal ${method} ${pathOf(req)} ${status} ${redact(reason)} ${requestId}`);
+}
+
+/**
+ * The driver's code and message, walked through `.cause`. The wrapper's SQL
+ * is not the reason. `detail` is not read: a unique violation's detail carries
+ * the value.
+ */
+export function queryFailure(error: unknown): { code: string; message: string } {
+  let code = "";
+  let message = "";
+  for (let cur: unknown = error; cur && typeof cur === "object"; cur = (cur as { cause?: unknown }).cause) {
+    const e = cur as { code?: unknown; message?: unknown };
+    if (typeof e.code === "string" && e.code.length > 0) code = e.code;
+    if (typeof e.message === "string" && e.message.length > 0) message = e.message;
+  }
+  if (!message) message = error instanceof Error ? error.message : "the operation failed";
+  if (!code) code = "unknown";
+  return { code, message };
+}
+
+/** One line for a query that fell. Not a refusal: the prefix is `query`. */
+export function logQuery(req: IncomingMessage, status: number, reason: string, requestId: string): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  console.log(`query ${method} ${pathOf(req)} ${status} ${redact(reason)} ${requestId}`);
 }
 
 function withRequestId(body: unknown, requestId: string): unknown {
@@ -338,7 +637,13 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
         answered(reply.status, reply.body, reply.status >= 400 ? refusalReason(reply) : "");
       } catch (error) {
         if (error instanceof BadRequest) return answered(400, { refused: error.message }, error.message);
-        answered(500, { refused: "the operation failed; the run, if one was opened, says why" }, error instanceof Error ? error.message : "the operation failed");
+        if (res.headersSent) return;
+        const { code, message } = queryFailure(error);
+        logQuery(req, 500, `${code} ${message}`, requestId);
+        send(res, {
+          status: 500,
+          body: withRequestId({ refused: "the operation failed; the run, if one was opened, says why" }, requestId),
+        });
       }
     })().catch((error: unknown) => {
       answered(500, { refused: "the operation failed; the run, if one was opened, says why" }, error instanceof Error ? error.message : "the request could not be read");

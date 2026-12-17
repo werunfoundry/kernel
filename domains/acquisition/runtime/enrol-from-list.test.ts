@@ -370,10 +370,17 @@ describe("an enrolment from a list carries the kernel's messages (0064)", { skip
     assert.equal(named.enrolled.length, 1);
     assert.deepEqual(world.enrolments.map((e) => emailOf(e.person)), ["ada@example.com"]);
     assert.deepEqual((await skipsOf(named.runId)).map(([reason]) => reason), ["not_drafted"]);
+  });
 
-    // Without the filter the command still takes every approved draft.
-    world.enrolments = [];
-    world.held.clear();
+  it("without draftIds, every person with approved drafts is enrolled (0098)", async () => {
+    // Separate from the filter case: a prior enrolment of Ada would make a
+    // second run of the same list report one, and hide that the command
+    // still takes the whole list when no filter is set.
+    const ada = await aPerson("ada@example.com", "example.com");
+    const bo = await aPerson("bo@example.com", "example.com");
+    const { experimentId, templates } = await aCampaign([{ personId: ada }, { personId: bo }]);
+    await drafted(experimentId, ada, templates);
+    await drafted(experimentId, bo, templates);
     const all = await run(request(experimentId));
     assert.equal(all.enrolled.length, 2);
     assert.deepEqual(world.enrolments.map((e) => emailOf(e.person)).sort(), ["ada@example.com", "bo@example.com"]);

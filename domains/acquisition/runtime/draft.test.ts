@@ -84,13 +84,13 @@ beforeEach(async () => {
 
 /** The text the approval must name (0094): the draft's, or an edit of it. */
 const named = (
-  d: { renderedSubject: string | null; renderedBody: string },
+  d: { renderedSubject: string | null; renderedBody: string | null },
   by = "ops",
   edit: { renderedSubject?: string | null; renderedBody?: string } = {},
 ) => ({
   by,
   renderedSubject: "renderedSubject" in edit ? edit.renderedSubject! : d.renderedSubject,
-  renderedBody: "renderedBody" in edit ? edit.renderedBody! : d.renderedBody,
+  renderedBody: "renderedBody" in edit ? edit.renderedBody! : (d.renderedBody ?? ""),
 });
 
 /** A clean human approval of a fresh draft for another person, to move the streak. */
@@ -177,7 +177,7 @@ describe("an approval names the text it covers (0094)", { skip: base ? false : "
   it("refuses an omitted subject or body, and writes a null subject said on purpose", async () => {
     const p = await propose(db, register, input(), agent, GATE);
     assert.ok(p.ok);
-    const noSubject = await approve(db, p.draft.id, { by: "ops", renderedBody: p.draft.renderedBody } as { by: string; renderedSubject: string | null; renderedBody: string }, human);
+    const noSubject = await approve(db, p.draft.id, { by: "ops", renderedBody: p.draft.renderedBody ?? "" } as { by: string; renderedSubject: string | null; renderedBody: string }, human);
     assert.ok(!noSubject.ok && /names the text/.test(noSubject.refused), JSON.stringify(noSubject));
     const noBody = await approve(db, p.draft.id, { by: "ops", renderedSubject: p.draft.renderedSubject } as { by: string; renderedSubject: string | null; renderedBody: string }, human);
     assert.ok(!noBody.ok && /names the text/.test(noBody.refused), JSON.stringify(noBody));
@@ -185,7 +185,7 @@ describe("an approval names the text it covers (0094)", { skip: base ? false : "
     assert.equal(await streak(), 0);
 
     await client.query("update acquisition.draft set rendered_subject = null where id = $1", [p.draft.id]);
-    const withNull = await approve(db, p.draft.id, { by: "ops", renderedSubject: null, renderedBody: p.draft.renderedBody }, human);
+    const withNull = await approve(db, p.draft.id, { by: "ops", renderedSubject: null, renderedBody: p.draft.renderedBody ?? "" }, human);
     assert.ok(withNull.ok && withNull.draft.renderedSubject === null && !withNull.draft.editedBeforeApproval, JSON.stringify(withNull));
   });
 

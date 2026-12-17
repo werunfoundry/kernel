@@ -56,14 +56,15 @@ before(async () => {
     calls.push({ path: req.url ?? "", runId: req.headers["x-run-id"] as string | undefined });
     if (req.url?.startsWith("/sever")) {
       // The database drops verify's connection mid-run, from its own side —
-      // the way a pooler or a restart does — so closing the run cannot work.
+      // the way a suspended compute does. The Pool must replace that socket
+      // so the finish can still write.
       await admin.query(
         "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()",
         [database],
       );
-      // Long enough for the termination to reach verify's client while it is
-      // idle, waiting on this very response. That is the case that kills a
-      // process: an idle client with no "error" listener throws from an event.
+      // Long enough for the termination to reach the idle client while verify
+      // waits on this response. Without a pool "error" listener that event
+      // would kill the process; with one, the next checkout opens another.
       await new Promise((r) => setTimeout(r, 200));
     }
     res.statusCode = req.url?.startsWith("/down") ? 503 : 200;
@@ -206,13 +207,43 @@ describe("verify", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () =
     assert.match(said, /plausible, not real/);
   });
 
-  it("reports a run it could not close, closes its connection, and does not throw", async () => {
+  it("closes the run after the server drops the idle connection", async () => {
+    // `/sever` terminates every backend on this database mid-probe. A single
+    // Client stayed not queryable; a Pool of one replaces the socket, so the
+    // finish lands.
     const { code, said } = await run(instance(probing("/sever")));
-    assert.equal(code, 1);
-    assert.match(said, /could not be closed/);
-    // Honest about the row: the database is the one that went away, so the
-    // outcome could not be written and it still reads `running`.
-    assert.equal((await row(said)).status, "running");
+    assert.equal(code, 0, said);
+    assert.match(said, /closed, succeeded/);
+    assert.equal((await row(said)).status, "succeeded");
+  });
+
+  it("reports a run it could not close, closes its connection, and does not throw", async () => {
+    // Finish must fail for a reason other than a dropped socket: the Pool
+    // recovers from that. A trigger that refuses every update is that reason,
+    // and the row is still there to read.
+    const planted = new Client({ connectionString: url });
+    await planted.connect();
+    await planted.query(`
+      create function core.refuse_finish() returns trigger language plpgsql as $$
+      begin
+        raise exception 'finish refused';
+      end;
+      $$;
+      create trigger refuse_finish before update on core.run
+        for each row execute function core.refuse_finish();
+    `);
+    try {
+      const { code, said } = await run(instance(probing("/up")));
+      assert.equal(code, 1);
+      assert.match(said, /could not be closed/);
+      assert.equal((await row(said)).status, "running");
+    } finally {
+      await planted.query(`
+        drop trigger if exists refuse_finish on core.run;
+        drop function if exists core.refuse_finish();
+      `);
+      await planted.end();
+    }
   });
 
   it("does not report an adapter without a probe as healthy", async () => {

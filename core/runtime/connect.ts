@@ -5,6 +5,11 @@
  * it ships — verify, migrate, enrol — connect with the `pg` and `drizzle-orm`
  * the instance installed, resolved from the instance root as decision 0007
  * resolves every name the instance chose.
+ *
+ * One `Client` is one socket. When the server drops it, that object stays
+ * not queryable and every later read fails with the same sentence. A `Pool`
+ * of `max: 1` still opens one connection for one run, and replaces a socket
+ * the server ended. That is what a long-lived surface needs of `connect`.
  */
 
 import { resolvePackage } from "./resolve.js";
@@ -34,8 +39,8 @@ export function namedDatabase(url: string): string {
 
 export async function connect(url: string, root: string, who = "this command"): Promise<Connection> {
   let pg: {
-    Client: new (config: { connectionString: string }) => {
-      connect(): Promise<void>;
+    Pool: new (config: { connectionString: string; max: number }) => {
+      connect(): Promise<{ release(): void }>;
       end(): Promise<void>;
       on(event: "error", listener: (error: Error) => void): void;
     };
@@ -50,12 +55,15 @@ export async function connect(url: string, root: string, who = "this command"): 
         `add both to its dependencies (${(error as Error).message.split("\n")[0]})`,
     );
   }
-  const client = new pg.Client({ connectionString: url });
-  // A connection the server drops emits "error" outside any await. Without a
+  const pool = new pg.Pool({ connectionString: url, max: 1 });
+  // An idle client the server drops emits "error" on the pool. Without a
   // listener that is an uncaught exception, and the process dies with a stack
-  // trace instead of a report. The failure itself surfaces where it matters:
-  // in the query that needed the connection.
-  client.on("error", () => {});
-  await client.connect();
-  return { db: drizzle(client) as Database, end: () => client.end() };
+  // trace instead of a report. The pool discards that client; the next query
+  // opens another.
+  pool.on("error", () => {});
+  // Establish one connection before returning, so a refused URL fails here
+  // the way a `Client.connect()` used to, not on the first query.
+  const opened = await pool.connect();
+  opened.release();
+  return { db: drizzle(pool) as Database, end: () => pool.end() };
 }

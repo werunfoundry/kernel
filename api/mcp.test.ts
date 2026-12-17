@@ -1,8 +1,10 @@
 /**
- * The MCP tool table matches the read routes, and only GET. The GET check is
- * counter-checked by removing only that check: the same planted write tool
- * is then accepted. The instance's token is required on the surface itself —
- * no host control sits between the request and the refusal.
+ * The MCP tool table matches the GET routes plus approve. The guard is
+ * « a GET, or approve »: propose_draft still falls. The counter-witness
+ * removes only the approve name from the exception; another POST then
+ * passes a guard whose message still says that. The instance's token is
+ * required on the surface itself — no host control sits between the
+ * request and the refusal.
  */
 
 import { strict as assert } from "node:assert";
@@ -17,8 +19,8 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-import { createMcp, tools, toolsAreReads } from "./mcp.js";
-import { queryFailure, routes } from "./server.js";
+import { createMcp, tools, toolsAreGetsOrApprove } from "./mcp.js";
+import { APPROVE_PATH, queryFailure, routes } from "./server.js";
 
 const here = import.meta.dirname;
 const unguarded = join(here, `mcp-unguarded-${process.pid}.ts`);
@@ -29,30 +31,38 @@ after(() => {
 });
 
 describe("the MCP tool table", () => {
-  it("names exactly the GET routes, and no write", () => {
-    const reads = routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`).sort();
+  it("names exactly the GET routes and approve, and no other write", () => {
+    const expected = [
+      ...routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`),
+      `post ${APPROVE_PATH}`,
+    ].sort();
     const named = tools.map((t) => `${t.method} ${t.path}`).sort();
-    assert.deepEqual(named, reads);
-    assert.ok(!routes.some((r) => r.method === "post" && tools.some((t) => t.path === r.path && t.method === r.method)));
+    assert.deepEqual(named, expected);
+    assert.ok(tools.some((t) => t.name === "approve" && t.method === "post" && t.path === APPROVE_PATH));
+    assert.ok(!tools.some((t) => t.method === "post" && t.name !== "approve"));
   });
 
-  it("refuses a tool that is not a GET", () => {
+  it("refuses a tool that is not a GET or approve", () => {
     const planted = [{ name: "propose_draft", method: "post" }];
-    assert.throws(() => toolsAreReads(planted), /only GET/);
-    toolsAreReads(tools);
+    assert.throws(() => toolsAreGetsOrApprove(planted), /a GET, or approve/);
+    toolsAreGetsOrApprove(tools);
   });
 
-  it("without the GET check, the same planted write is not refused", async () => {
-    // Counter-witness: a copy of mcp.ts with only the method test removed.
-    // The plant the witness refuses is then accepted.
+  it("without the approve name on the exception, the same planted write is not refused", async () => {
+    // Counter-witness: remove only `&& t.name === "approve"` from the
+    // exception. Another POST then passes a guard whose message still says
+    // « a GET, or approve ».
     const source = readFileSync(join(here, "mcp.ts"), "utf8");
-    const stripped = source.replace(/if \(t\.method\.toLowerCase\(\) !== "get"\) \{\n[\s\S]*?\n    \}\n/, "");
-    assert.notEqual(stripped, source, "the GET check was present to remove");
+    const stripped = source.replace(
+      't.method.toLowerCase() === "post" && t.name === "approve"',
+      't.method.toLowerCase() === "post"',
+    );
+    assert.notEqual(stripped, source, "the approve name was present to remove");
     writeFileSync(unguarded, stripped);
     const mod = (await import(pathToFileURL(unguarded).href + `?t=${Date.now()}`)) as {
-      toolsAreReads: (table: { name: string; method: string }[]) => void;
+      toolsAreGetsOrApprove: (table: { name: string; method: string }[]) => void;
     };
-    assert.doesNotThrow(() => mod.toolsAreReads([{ name: "propose_draft", method: "post" }]));
+    assert.doesNotThrow(() => mod.toolsAreGetsOrApprove([{ name: "propose_draft", method: "post" }]));
   });
 });
 

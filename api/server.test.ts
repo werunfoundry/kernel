@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { drizzle } from "drizzle-orm/node-postgres";
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { Client } from "pg";
 
 import { identityVocabulary } from "@werunfoundry/core/identity";
@@ -21,6 +22,7 @@ import { loadDomain } from "@werunfoundry/core/manifest/load";
 import { fingerprinter, generateSecret } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
+import type { AttestationConfig } from "./attest.js";
 import { tools } from "./mcp.js";
 import { createApi, logQuery, logRefusal, queryFailure, routes } from "./server.js";
 
@@ -138,9 +140,12 @@ describe("the contract", () => {
     assert.equal(source.split(getRunFields).length, 3, "getRun names summary in the destructuring and the body");
   });
 
-  it("exposes every GET route as an MCP tool, and no write", () => {
-    const reads = routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`).sort();
-    assert.deepEqual(tools.map((t) => `${t.method} ${t.path}`).sort(), reads);
+  it("exposes every GET route as an MCP tool, and approve as the one write", () => {
+    const expected = [
+      ...routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`),
+      "post /v1/drafts/{id}/approve",
+    ].sort();
+    assert.deepEqual(tools.map((t) => `${t.method} ${t.path}`).sort(), expected);
   });
 
   it("documents the draft view, including the recipient and the withheld mark", () => {
@@ -212,6 +217,21 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     const res = await call("POST", "/v1/drafts", { body: { experimentId, personId, step: 1, renderedBody: "Hello", autonomyAfter: 5, actor: { type: "human", id: "someone" } } });
     assert.equal(res.status, 403);
     assert.equal((await rows("select count(*)::int as n from acquisition.draft"))[0].n, 0);
+  });
+
+  it("refuses approve under the instance bearer alone, and writes nothing", async () => {
+    const { personId, experimentId } = await fixtures();
+    const proposed = await call("POST", "/v1/drafts", {
+      body: { experimentId, personId, step: 1, renderedSubject: "Hi", renderedBody: "Hello", autonomyAfter: 5, actor: { type: "agent", id: "writer" } },
+    });
+    assert.equal(proposed.status, 201);
+    const draftId = ((await proposed.json()) as { draft: { id: string } }).draft.id;
+    const res = await call("POST", `/v1/drafts/${draftId}/approve`, {
+      body: { renderedSubject: "Hi", renderedBody: "Hello", subjectKey: "ada@example.com" },
+    });
+    assert.equal(res.status, 403);
+    assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
+    assert.equal((await rows("select count(*)::int as n from core.run where process_key = 'acquisition.draft.approve'"))[0].n, 0);
   });
 
   it("refuses a body with a field the operation does not take", async () => {
@@ -631,5 +651,103 @@ describe("a refusal is one line, and the request is answered", () => {
       rmSync(unguarded, { force: true });
       rmSync(runner, { force: true });
     }
+  });
+});
+
+describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  const SCOPE = "act.approve";
+  const audience = "http://resource.example/mcp";
+  let issuer: Server;
+  let api: Server;
+  let apiOrigin = "";
+  let jwk: JWK;
+  let privateKey: Awaited<ReturnType<typeof generateKeyPair>>["privateKey"];
+  let attestation: AttestationConfig;
+
+  before(async () => {
+    if (!base) return;
+    const pair = await generateKeyPair("RS256");
+    privateKey = pair.privateKey;
+    jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256", use: "sig" };
+    issuer = createServer((req, res) => {
+      const url = req.url ?? "";
+      if (url.startsWith("/.well-known/openid-configuration")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id_token_signing_alg_values_supported: ["RS256"] }));
+        return;
+      }
+      if (url.startsWith("/jwks")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ keys: [jwk] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => issuer.listen(0, "127.0.0.1", r));
+    const issuerOrigin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
+    attestation = { issuer: issuerOrigin, jwks: `${issuerOrigin}/jwks`, audience, scopes: [SCOPE] };
+    api = createServer(createApi({ db: drizzle(client) as unknown as Database, fingerprints, domains, token, attestation }));
+    await new Promise<void>((r) => api.listen(0, "127.0.0.1", r));
+    apiOrigin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+  });
+
+  after(async () => {
+    await new Promise((r) => (api ? api.close(r) : r(undefined)));
+    await new Promise((r) => (issuer ? issuer.close(r) : r(undefined)));
+  });
+
+  const sign = (claims: Record<string, unknown> = {}) =>
+    new SignJWT({ scope: SCOPE, aud: audience, sub: "ada.example", ...claims })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(attestation.issuer)
+      .setAudience(audience)
+      .setExpirationTime("1h")
+      .sign(privateKey);
+
+  const attested = (path: string, body: unknown, auth: string) =>
+    fetch(`${apiOrigin}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("approves under a verified attestation, opens a surface run, and refuses a mismatched key", async () => {
+    const { personId, experimentId } = await fixtures();
+    const proposed = await call("POST", "/v1/drafts", {
+      body: { experimentId, personId, step: 1, renderedSubject: "Hi", renderedBody: "Hello Ada", autonomyAfter: 5, actor: { type: "agent", id: "writer" } },
+    });
+    assert.equal(proposed.status, 201);
+    const draftId = ((await proposed.json()) as { draft: { id: string; renderedSubject: string; renderedBody: string } }).draft.id;
+    const jwt = await sign();
+
+    const wrong = await attested(`/v1/drafts/${draftId}/approve`, { renderedSubject: "Hi", renderedBody: "Hello Ada", subjectKey: "other@example.com" }, jwt);
+    assert.equal(wrong.status, 422);
+    assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
+
+    const ok = await attested(`/v1/drafts/${draftId}/approve`, { renderedSubject: "Hi", renderedBody: "Hello Ada", subjectKey: "ada@example.com" }, jwt);
+    assert.equal(ok.status, 200, await ok.clone().text());
+    const body = (await ok.json()) as { runId: string; draft: { state: string; decidedBy: string } };
+    assert.equal(body.draft.state, "approved");
+    assert.equal(body.draft.decidedBy, "ada.example");
+    const [run] = await rows("select trigger, actor_type, actor_id, status from core.run where id = $1", [body.runId]);
+    assert.deepEqual(run, { trigger: "surface", actor_type: "human", actor_id: "ada.example", status: "succeeded" });
+  });
+
+  it("refuses a token with no identity", async () => {
+    const { personId, experimentId } = await fixtures();
+    const proposed = await call("POST", "/v1/drafts", {
+      body: { experimentId, personId, step: 1, renderedSubject: "Hi", renderedBody: "Hello", autonomyAfter: 5, actor: { type: "agent" } },
+    });
+    const draftId = ((await proposed.json()) as { draft: { id: string } }).draft.id;
+    const noSub = await new SignJWT({ scope: SCOPE, aud: audience })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(attestation.issuer)
+      .setAudience(audience)
+      .setExpirationTime("1h")
+      .sign(privateKey);
+    const res = await attested(`/v1/drafts/${draftId}/approve`, { renderedSubject: "Hi", renderedBody: "Hello", subjectKey: "ada@example.com" }, noSub);
+    assert.equal(res.status, 401);
+    assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
   });
 });

@@ -82,11 +82,22 @@ beforeEach(async () => {
   otherPeople = people.slice(1).map((r: { id: string }) => r.id);
 });
 
+/** The text the approval must name (0094): the draft's, or an edit of it. */
+const named = (
+  d: { renderedSubject: string | null; renderedBody: string },
+  by = "ops",
+  edit: { renderedSubject?: string | null; renderedBody?: string } = {},
+) => ({
+  by,
+  renderedSubject: "renderedSubject" in edit ? edit.renderedSubject! : d.renderedSubject,
+  renderedBody: "renderedBody" in edit ? edit.renderedBody! : d.renderedBody,
+});
+
 /** A clean human approval of a fresh draft for another person, to move the streak. */
 async function cleanApproval(i: number) {
   const p = await propose(db, register, input(1, otherPeople[i]), agent, GATE);
   assert.ok(p.ok && p.outcome === "awaiting_review", JSON.stringify(p));
-  const a = await approve(db, p.draft.id, { by: "ops" }, human);
+  const a = await approve(db, p.draft.id, named(p.draft), human);
   assert.ok(a.ok, JSON.stringify(a));
 }
 
@@ -102,7 +113,7 @@ describe("the lane's gate", { skip: base ? false : "TEST_DATABASE_URL is not set
     assert.ok(p.ok);
     const q = await queue(db, register, p.draft.id, agent);
     assert.ok(!q.ok && /awaiting_review draft is not sent/.test(q.refused), JSON.stringify(q));
-    const a = await approve(db, p.draft.id, { by: "ops" }, human);
+    const a = await approve(db, p.draft.id, named(p.draft), human);
     assert.ok(a.ok && a.draft.state === "approved" && a.draft.decidedBy === "ops" && a.autonomyStreak === 1, JSON.stringify(a));
     const q2 = await queue(db, register, p.draft.id, agent);
     assert.ok(q2.ok && q2.draft.state === "queued", JSON.stringify(q2));
@@ -112,7 +123,7 @@ describe("the lane's gate", { skip: base ? false : "TEST_DATABASE_URL is not set
     await setLane("autonomous", 1);
     const p = await propose(db, register, input(), agent, GATE);
     assert.ok(p.ok);
-    const a = await approve(db, p.draft.id, { by: "ops", renderedBody: "Hello, corrected." }, human);
+    const a = await approve(db, p.draft.id, named(p.draft, "ops", { renderedBody: "Hello, corrected." }), human);
     assert.ok(a.ok && a.draft.editedBeforeApproval && a.draft.renderedBody === "Hello, corrected." && a.autonomyStreak === 0, JSON.stringify(a));
   });
 
@@ -121,7 +132,7 @@ describe("the lane's gate", { skip: base ? false : "TEST_DATABASE_URL is not set
     await cleanApproval(0);
     const before = await propose(db, register, input(1, otherPeople[1]), agent, GATE);
     assert.ok(before.ok && before.outcome === "awaiting_review", "approved by the lane before it had earned it");
-    await approve(db, before.draft.id, { by: "ops" }, human);
+    await approve(db, before.draft.id, named(before.draft), human);
     assert.equal(await streak(), 2);
     const earned = await propose(db, register, input(), agent, GATE);
     assert.ok(earned.ok && earned.outcome === "approved_by_lane" && earned.draft.decidedBy === "lane:autonomous", JSON.stringify(earned));
@@ -137,7 +148,7 @@ describe("the lane's gate", { skip: base ? false : "TEST_DATABASE_URL is not set
     await setLane("reviewed", 5);
     const reviewed = await propose(db, register, input(1, otherPeople[1]), agent, GATE);
     assert.ok(reviewed.ok);
-    await approve(db, reviewed.draft.id, { by: "ops", renderedBody: "Better." }, human);
+    await approve(db, reviewed.draft.id, named(reviewed.draft, "ops", { renderedBody: "Better." }), human);
     await client.query("update core.experiment set lane = 'autonomous' where id = $1", [experimentId]);
     const after = await propose(db, register, input(), agent, GATE);
     assert.ok(after.ok && after.outcome === "awaiting_review", JSON.stringify(after));
@@ -152,13 +163,46 @@ describe("the lane's gate", { skip: base ? false : "TEST_DATABASE_URL is not set
   it("only a human approves: an agent's approval is refused", async () => {
     const p = await propose(db, register, input(), agent, GATE);
     assert.ok(p.ok);
-    const a = await approve(db, p.draft.id, { by: "writer" }, agent);
+    const a = await approve(db, p.draft.id, named(p.draft, "writer"), agent);
     assert.ok(!a.ok && /only a human approves/.test(a.refused), JSON.stringify(a));
     assert.equal(await streak(), 0);
   });
 
   it("refuses a gate with no threshold rather than choosing one", async () => {
     await assert.rejects(propose(db, register, input(), agent, { autonomyAfter: 0 }), /at least 1/);
+  });
+});
+
+describe("an approval names the text it covers (0094)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  it("refuses an omitted subject or body, and writes a null subject said on purpose", async () => {
+    const p = await propose(db, register, input(), agent, GATE);
+    assert.ok(p.ok);
+    const noSubject = await approve(db, p.draft.id, { by: "ops", renderedBody: p.draft.renderedBody } as { by: string; renderedSubject: string | null; renderedBody: string }, human);
+    assert.ok(!noSubject.ok && /names the text/.test(noSubject.refused), JSON.stringify(noSubject));
+    const noBody = await approve(db, p.draft.id, { by: "ops", renderedSubject: p.draft.renderedSubject } as { by: string; renderedSubject: string | null; renderedBody: string }, human);
+    assert.ok(!noBody.ok && /names the text/.test(noBody.refused), JSON.stringify(noBody));
+    assert.equal((await client.query("select state from acquisition.draft where id = $1", [p.draft.id])).rows[0].state, "awaiting_review");
+    assert.equal(await streak(), 0);
+
+    await client.query("update acquisition.draft set rendered_subject = null where id = $1", [p.draft.id]);
+    const withNull = await approve(db, p.draft.id, { by: "ops", renderedSubject: null, renderedBody: p.draft.renderedBody }, human);
+    assert.ok(withNull.ok && withNull.draft.renderedSubject === null && !withNull.draft.editedBeforeApproval, JSON.stringify(withNull));
+  });
+
+  it("marks an edit when the named text differs from the locked row, including a rewrite under the approval", async () => {
+    await setLane("reviewed", 1);
+    const p = await propose(db, register, input(), agent, GATE);
+    assert.ok(p.ok);
+    const clean = await approve(db, p.draft.id, named(p.draft), human);
+    assert.ok(clean.ok && !clean.draft.editedBeforeApproval && clean.autonomyStreak === 2, JSON.stringify(clean));
+
+    const other = await propose(db, register, input(1, otherPeople[0]!), agent, GATE);
+    assert.ok(other.ok);
+    const shown = { renderedSubject: other.draft.renderedSubject, renderedBody: other.draft.renderedBody };
+    const rewritten = await propose(db, register, input(1, otherPeople[0]!, "Rewritten under the look."), agent, GATE);
+    assert.ok(rewritten.ok && rewritten.draft.renderedBody === "Rewritten under the look.");
+    const a = await approve(db, other.draft.id, named(shown as typeof other.draft), human);
+    assert.ok(a.ok && a.draft.editedBeforeApproval && a.draft.renderedBody === shown.renderedBody && a.autonomyStreak === 0, JSON.stringify(a));
   });
 });
 
@@ -244,7 +288,7 @@ describe("regenerating", { skip: base ? false : "TEST_DATABASE_URL is not set" }
     const first = await propose(db, register, input(1, personId, "First."), agent, GATE);
     const again = await propose(db, register, input(1, personId, "Second."), agent, GATE);
     assert.ok(first.ok && again.ok && again.draft.id === first.draft.id && again.draft.renderedBody === "Second.", JSON.stringify(again));
-    await approve(db, first.draft.id, { by: "ops" }, human);
+    await approve(db, first.draft.id, named(again.draft), human);
     const late = await propose(db, register, input(1, personId, "Third."), agent, GATE);
     assert.ok(late.ok && late.outcome === "kept" && late.draft.renderedBody === "Second." && late.draft.state === "approved", JSON.stringify(late));
   });
@@ -271,7 +315,8 @@ describe("the gate in the schema", { skip: base ? false : "TEST_DATABASE_URL is 
 
   it("refuses to change the text of an approved draft", async () => {
     const id = await awaiting();
-    await approve(db, id, { by: "ops" }, human);
+    const [row] = (await client.query("select rendered_subject, rendered_body from acquisition.draft where id = $1", [id])).rows;
+    await approve(db, id, { by: "ops", renderedSubject: row.rendered_subject, renderedBody: row.rendered_body }, human);
     await assert.rejects(client.query("update acquisition.draft set rendered_body = 'Something else.' where id = $1", [id]), /does not change/);
   });
 

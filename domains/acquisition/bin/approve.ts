@@ -173,7 +173,15 @@ async function main(): Promise<number> {
           console.log("what was typed does not match: left awaiting review.");
           continue;
         }
-        const r = await approveAsPerson(connection.db, { draftId: d.id, by, trigger: "cli", ...(corrected ? { corrected } : {}) });
+        // The text just shown, draft's or corrected — the address is still typed again (0094).
+        const named = corrected ?? { subject: d.subject, body: d.body ?? "" };
+        const r = await approveAsPerson(connection.db, {
+          draftId: d.id,
+          by,
+          trigger: "cli",
+          renderedSubject: named.subject,
+          renderedBody: named.body,
+        });
         if (r.decided.ok) {
           approved++;
           console.log(`run: ${r.runId} — approved by ${by}${corrected ? ", corrected" : ""}`);

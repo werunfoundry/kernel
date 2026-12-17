@@ -145,6 +145,9 @@ export function loadTruths(
   const seen = new Map<string, string>();
 
   for (const entry of entries) {
+    // A said entry is not a claim (0097). `*.yaml` would take it, and
+    // `validateTruth` would refuse it for want of a key.
+    if (/\.entry\.ya?ml$/i.test(entry)) continue;
     if (!/\.ya?ml$/i.test(entry)) continue;
     const file = join(truthsDir, entry);
     const read = readDocument(file);

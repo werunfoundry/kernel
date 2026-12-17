@@ -13,6 +13,11 @@
 > opens its run with trigger `surface`, writes `human` from the verified
 > `sub`, and compares the statement's subject key. Doctrine §5 was already
 > amended by 0095; the channel is 0096.
+>
+> Superseded in part by [0098](0098-a-surface-may-start-what-stays-inside-and-names-what-leaves.md):
+> approve is no longer the only person's verb on the surface. Five more
+> open under the same attestation; sourcing live and enrolment that names
+> only the list stay refused.
 
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The proof of an attended exchange, on a surface that is not a terminal, is no

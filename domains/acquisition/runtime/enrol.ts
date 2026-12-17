@@ -119,7 +119,19 @@ export interface EnrolRequest {
    * sequencer that pulls what it sent (§6). Solicited, it is not capped,
    * and the report says so.
    */
-  fromList: { listKey: string; experimentId: string; unsolicited: boolean; cap?: Cap; reactiveWithinMinutes?: number };
+  fromList: {
+    listKey: string;
+    experimentId: string;
+    unsolicited: boolean;
+    cap?: Cap;
+    reactiveWithinMinutes?: number;
+    /**
+     * When set (0098): only these draft ids may be carried. A surface live
+     * enrolment names the drafts it sends. Absent, the command still enrols
+     * every approved draft of the list, as before.
+     */
+    draftIds?: readonly string[];
+  };
   channel: string;
   /**
    * How old the protected set may be, in minutes. Older is treated as
@@ -750,7 +762,10 @@ export async function enrol(deps: EnrolDeps, request: EnrolRequest): Promise<Enr
           .from(draft)
           .innerJoin(template, eq(template.id, draft.templateId))
           .where(and(eq(draft.experimentId, request.fromList.experimentId), eq(draft.personId, known.id)));
-        const approved = drafts.filter((d) => d.state === "approved");
+        // 0098: a surface live call names the drafts it sends. Without the
+        // filter, the command still takes every approved draft of the list.
+        const named = request.fromList.draftIds ? new Set(request.fromList.draftIds) : undefined;
+        const approved = drafts.filter((d) => d.state === "approved" && (named === undefined || named.has(d.id)));
         const variants = [...new Set(approved.map((d) => d.variant))];
         const steps = variants.length === 1 ? renders.get(variants[0]!) : undefined;
         const missing = steps?.filter((r) => !approved.some((d) => d.step === r.step)) ?? [];

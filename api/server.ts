@@ -9,7 +9,7 @@
  * - **No person over a token.** An actor is attribution, declared by the
  *   caller (doctrine 5); any caller can declare any actor, so a request
  *   naming `human` is refused, and what only a person may do is not here —
- *   except an attested approve (0093): the attestation says who, and
+ *   except an attested act (0093, 0098): the attestation says who, and
  *   `actorId` is that identity.
  * - **No event in.** Inbound is pulled (0017); nothing here receives a push.
  *
@@ -35,12 +35,18 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { draft, draftState, enrolment, template } from "@werunfoundry/acquisition/db/schema";
 import { approveAsPerson } from "@werunfoundry/acquisition/runtime/approve";
-import { propose } from "@werunfoundry/acquisition/runtime/draft";
+import { drop, propose } from "@werunfoundry/acquisition/runtime/draft";
+import { enrol } from "@werunfoundry/acquisition/runtime/enrol";
+import { constituteSelection, existingList, selectFromRun } from "@werunfoundry/acquisition/runtime/list";
+import { draftFromList } from "@werunfoundry/acquisition/runtime/send";
+import { source } from "@werunfoundry/acquisition/runtime/source";
 import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
+import type { IdentityVocabulary } from "@werunfoundry/core/identity";
 import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import { NOT_REACHED, planErasure } from "@werunfoundry/core/runtime/erase";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
-import type { Database } from "@werunfoundry/core/runtime/run";
+import type { Registry } from "@werunfoundry/core/runtime/resolve";
+import { openRun, type Database } from "@werunfoundry/core/runtime/run";
 import { company, list, listMember, person } from "@werunfoundry/relations/db/schema";
 import { OPT_OUT_AFTER_ERASURE } from "@werunfoundry/relations/runtime/record";
 
@@ -61,10 +67,16 @@ export interface ApiDeps {
   token: string;
   /**
    * When the host names the four values, this surface publishes the
-   * protected-resource document, and verifies an attestation for approve
-   * (0093). The entry forwards them. It does not decide (decision 0090).
+   * protected-resource document, and verifies an attestation for a person's
+   * act (0093, 0098). The entry forwards them. It does not decide (0090).
    */
   attestation?: AttestationConfig;
+  /**
+   * Bound adapters and identity vocabulary (0098). Sourcing and enrolment
+   * need them. Absent, those routes refuse without calling the provider.
+   */
+  registry?: Registry;
+  identity?: IdentityVocabulary;
 }
 
 type Reply = { status: number; body: unknown };
@@ -73,9 +85,32 @@ type Handler = (
   req: { params: Record<string, string>; query: URLSearchParams; body: unknown; attestation?: VerifiedClaims },
 ) => Promise<Reply>;
 
-/** The one write a person may do on this surface (0093). */
+/** Approve (0093). Kept as a named constant; surface acts include it (0098). */
 export const APPROVE_PATH = "/v1/drafts/{id}/approve";
+export const DROP_PATH = "/v1/drafts/{id}/drop";
+export const SOURCE_PATH = "/v1/source";
+export const CONSTITUTE_PATH = "/v1/lists";
+export const DRAFT_FROM_LIST_PATH = "/v1/drafts/from-list";
+export const ENROL_PATH = "/v1/enrol";
+
+/** Every POST a person may start on this surface under attestation (0093, 0098). */
+export const SURFACE_ACT_PATHS = new Set([
+  APPROVE_PATH,
+  DROP_PATH,
+  SOURCE_PATH,
+  CONSTITUTE_PATH,
+  DRAFT_FROM_LIST_PATH,
+  ENROL_PATH,
+]);
+
+export const isSurfaceActRoute = (method: string, path: string) =>
+  method.toLowerCase() === "post" && SURFACE_ACT_PATHS.has(path);
+
+/** @deprecated Prefer isSurfaceActRoute. Approve remains one of the surface acts. */
 export const isApproveRoute = (method: string, path: string) => method.toLowerCase() === "post" && path === APPROVE_PATH;
+
+const PERSON_REFUSED = "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)";
+const NO_REGISTRY = "this surface has no registry; nothing was called";
 
 export const MIN_TOKEN = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -504,6 +539,252 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
     },
   },
   {
+    method: "post",
+    path: DROP_PATH,
+    /** Drop one draft before it is queued (0098). Attestation; reason; subject's key. */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["reason", "subjectKey"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if (typeof b.reason !== "string" || b.reason.trim() === "") throw new BadRequest("a drop says why");
+      if (typeof b.subjectKey !== "string" || b.subjectKey.trim() === "") throw new BadRequest("subjectKey is a string");
+
+      const draftId = uuid(params.id, "the draft id");
+      const [row] = await db
+        .select({ email: person.email, externalId: person.externalId })
+        .from(draft)
+        .innerJoin(person, eq(person.id, draft.personId))
+        .where(eq(draft.id, draftId));
+      if (!row) return { status: 404, body: { refused: "no such draft" } };
+      const label = row.email ?? row.externalId;
+      if (!label || b.subjectKey.trim() !== label) {
+        return { status: 422, body: { refused: "the statement's subject key does not match" } };
+      }
+
+      const by = claims.sub;
+      const open = await openRun(db, {
+        processKey: "acquisition.draft.drop",
+        trigger: "surface",
+        actor: { type: "human", id: by },
+        dryRun: false,
+      });
+      try {
+        const decided = await drop(db, draftId, { by, reason: b.reason.trim() }, { actor: { type: "human", id: by }, runId: open.id });
+        await open.finish(decided.ok ? { status: "succeeded" } : { status: "failed", error: decided.refused.slice(0, 500) });
+        if (!decided.ok) return { status: 422, body: { refused: decided.refused, runId: open.id } };
+        const [dropped] = await draftsOf(db, eq(draft.id, draftId));
+        return { status: 200, body: { runId: open.id, draft: draftView(dropped!) } };
+      } catch (error) {
+        await open.finish({ status: "failed", error: (error as Error).message.slice(0, 500) }).catch(() => {});
+        throw error;
+      }
+    },
+  },
+  {
+    method: "post",
+    path: SOURCE_PATH,
+    /** Rehearsal only (0098). A surface does not spend. */
+    handler: async ({ db, fingerprints, registry, identity }, { body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["maxAge", "maxPeople", "want", "perCompany", "limit", "live"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      // The spend refusal is the surface's, before any adapter is needed (0098).
+      if (b.live === true) return { status: 422, body: { refused: "a surface does not spend" } };
+      if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
+      const maxAge = integer(b.maxAge, "maxAge", 1);
+      const maxPeople = integer(b.maxPeople, "maxPeople", 1);
+      const want = Array.isArray(b.want) ? b.want.map((w, i) => text(w, `want[${i}]`)) : ["email"];
+      if (want.length === 0) throw new BadRequest("want names at least one key kind");
+      const report = await source(
+        { db, registry, identity, fingerprints },
+        {
+          maxPeople,
+          want,
+          protectedMaxAgeMinutes: maxAge,
+          dryRun: true,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+          ...(b.limit !== undefined ? { query: { limit: integer(b.limit, "limit", 1) } } : {}),
+          ...(b.perCompany !== undefined ? { peoplePerCompany: integer(b.perCompany, "perCompany", 1) } : {}),
+        },
+      );
+      return {
+        status: 200,
+        body: {
+          runId: report.runId,
+          dryRun: report.dryRun,
+          status: report.status,
+          ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
+          kept: report.looked.filter((l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated")).length,
+          spent: report.spent,
+        },
+      };
+    },
+  },
+  {
+    method: "post",
+    path: CONSTITUTE_PATH,
+    /** Constitute and seal a list from a sourcing run (0098, 0092). */
+    handler: async ({ db }, { body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      if ("fromFile" in b) throw new BadRequest("a list is made from a run's result, never from a live query");
+      const allowed = new Set(["key", "fromRun", "description"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      const key = text(b.key, "key").trim();
+      if (!key) throw new BadRequest("key is a string");
+      const fromRun = uuid(b.fromRun, "fromRun");
+      if (await existingList(db, key)) {
+        return { status: 422, body: { refused: `a list ${key} already exists` } };
+      }
+      let selection;
+      try {
+        selection = await selectFromRun(db, fromRun);
+      } catch (error) {
+        return { status: 422, body: { refused: (error as Error).message } };
+      }
+      const r = await constituteSelection(db, {
+        key,
+        ...(typeof b.description === "string" ? { description: b.description } : {}),
+        selection,
+        by: claims.sub,
+        trigger: "surface",
+      });
+      return { status: 201, body: { runId: r.runId, key, members: r.members, constituted: r.constituted } };
+    },
+  },
+  {
+    method: "post",
+    path: DRAFT_FROM_LIST_PATH,
+    /** Draft from a sealed list (0098). Live permitted: drafts stay inside. */
+    handler: async ({ db, fingerprints }, { body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["list", "experiment", "template", "autonomyAfter", "live"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      const listKey = text(b.list, "list").trim();
+      const experimentId = uuid(b.experiment, "experiment");
+      const templateId = uuid(b.template, "template");
+      const autonomyAfter = integer(b.autonomyAfter, "autonomyAfter", 1);
+      const compose = (
+        _person: { personId: string; email?: string; fullName?: string },
+        t: { channel: string; step: number; subject?: string; body: string },
+      ) => ({ ...(t.subject ? { subject: t.subject } : {}), body: t.body });
+      let report;
+      try {
+        report = await draftFromList(db, fingerprints, {
+          listKey,
+          experimentId,
+          templateId,
+          compose,
+          gate: { autonomyAfter },
+          dryRun: b.live !== true,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+        });
+      } catch (error) {
+        const message = (error as Error).message;
+        if (/not sealed|no list|no template/i.test(message)) return { status: 422, body: { refused: message } };
+        throw error;
+      }
+      return {
+        status: 200,
+        body: {
+          runId: report.runId,
+          dryRun: report.dryRun,
+          status: report.status,
+          drafted: report.drafted,
+          skipped: report.skipped,
+        },
+      };
+    },
+  },
+  {
+    method: "post",
+    path: ENROL_PATH,
+    /**
+     * Enrol from a sealed list (0098). Rehearsal may name the list. Live
+     * names the draft ids it sends. No subject's key on this operation.
+     */
+    handler: async ({ db, fingerprints, registry, identity }, { body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set([
+        "sequence",
+        "channel",
+        "maxAge",
+        "list",
+        "experiment",
+        "live",
+        "draftIds",
+        "solicited",
+        "capMax",
+        "capDays",
+        "reactiveWithin",
+        "senders",
+      ]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if ("subjectKey" in b) throw new BadRequest("subjectKey is not a field of this operation");
+      const live = b.live === true;
+      let draftIds: string[] | undefined;
+      // Naming the drafts is the surface's bound, before any adapter (0098).
+      if (live) {
+        if (!Array.isArray(b.draftIds) || b.draftIds.length === 0) {
+          return { status: 422, body: { refused: "an enrolment from a surface names the drafts it sends" } };
+        }
+        draftIds = b.draftIds.map((id, i) => uuid(id, `draftIds[${i}]`));
+      } else if (b.draftIds !== undefined) {
+        if (!Array.isArray(b.draftIds)) throw new BadRequest("draftIds is an array of uuids");
+        draftIds = b.draftIds.map((id, i) => uuid(id, `draftIds[${i}]`));
+      }
+      if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
+      const sequenceKey = text(b.sequence, "sequence");
+      const channel = text(b.channel, "channel");
+      const maxAge = integer(b.maxAge, "maxAge", 1);
+      const listKey = text(b.list, "list").trim();
+      const experimentId = uuid(b.experiment, "experiment");
+      const unsolicited = b.solicited !== true;
+      if (unsolicited && (b.capMax === undefined || b.capDays === undefined)) {
+        throw new BadRequest("an unsolicited enrolment needs capMax and capDays");
+      }
+      const report = await enrol(
+        { db, registry, identity, fingerprints },
+        {
+          sequenceKey,
+          channel,
+          protectedMaxAgeMinutes: maxAge,
+          dryRun: !live,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+          fromList: {
+            listKey,
+            experimentId,
+            unsolicited,
+            ...(unsolicited ? { cap: { max: integer(b.capMax, "capMax", 1), withinDays: integer(b.capDays, "capDays", 1) } } : {}),
+            ...(Number(b.reactiveWithin) > 0 ? { reactiveWithinMinutes: integer(b.reactiveWithin, "reactiveWithin", 1) } : {}),
+            ...(draftIds ? { draftIds } : {}),
+          },
+          ...(Array.isArray(b.senders) && b.senders.length
+            ? { senders: b.senders.map((s, i) => ({ externalId: text(s, `senders[${i}]`) })) }
+            : {}),
+        },
+      );
+      return {
+        status: 200,
+        body: {
+          runId: report.runId,
+          dryRun: report.dryRun,
+          status: report.status,
+          ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
+          enrolled: report.enrolled.length,
+          skipped: report.skipped.length,
+        },
+      };
+    },
+  },
+  {
     method: "get",
     path: "/v1/people/{id}/enrolments",
     handler: async ({ db }, { params }) => {
@@ -676,7 +957,7 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
       const route = table.find((r) => r.method === method && r.pattern.test(url.pathname));
       // The document is what a client with no token reads. Every other route
       // still requires the instance bearer, compared before the handler runs —
-      // except approve, which needs a verified attestation (0093).
+      // except a surface act, which needs a verified attestation (0093, 0098).
       if (resource && route?.path === resource.pathname) {
         const reply = await route.handler(deps, { params: {}, query: url.searchParams, body: undefined });
         return answered(reply.status, reply.body, "");
@@ -689,26 +970,22 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
       }
 
       let claims: VerifiedClaims | undefined;
-      if (isApproveRoute(route.method, route.path)) {
+      if (isSurfaceActRoute(route.method, route.path)) {
         const header = req.headers.authorization;
         const presented = typeof header === "string" && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
-        // The instance bearer alone does not write human (0093).
+        // The instance bearer alone does not write human (0093, 0098).
         if (!tokenRefusal(header, expected)) {
-          return answered(
-            403,
-            { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)" },
-            "instance token alone does not write a person",
-          );
+          return answered(403, { refused: PERSON_REFUSED }, "instance token alone does not write a person");
         }
         if (!deps.attestation || presented.split(".").length !== 3) {
-          return answered(401, { refused: "the instance's token is required" }, "an attested approval needs a verified attestation");
+          return answered(401, { refused: "the instance's token is required" }, "an attested act needs a verified attestation");
         }
         try {
           claims = await verifyPresented(presented);
         } catch (error) {
           return answered(401, { refused: "the instance's token is required" }, error instanceof Error ? error.message : "the attestation was refused");
         }
-        if (!claims) return answered(401, { refused: "the instance's token is required" }, "an attested approval needs a verified attestation");
+        if (!claims) return answered(401, { refused: "the instance's token is required" }, "an attested act needs a verified attestation");
       } else {
         const why = tokenRefusal(req.headers.authorization, expected);
         if (why) return answered(401, { refused: "the instance's token is required" }, why);

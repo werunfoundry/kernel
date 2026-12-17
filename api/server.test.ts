@@ -755,7 +755,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
     const jwt = await sign();
     const spend = await attested("/v1/source", { maxAge: 60, maxPeople: 1, live: true }, jwt);
     assert.equal(spend.status, 422);
-    assert.equal((await spend.json()).refused, "a surface does not spend");
+    assert.equal(((await spend.json()) as { refused: string }).refused, "a surface does not spend");
     assert.equal((await rows("select count(*)::int as n from core.run where process_key like 'acquisition.source%'"))[0].n, 0);
 
     const listOnly = await attested(
@@ -764,7 +764,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
       jwt,
     );
     assert.equal(listOnly.status, 422);
-    assert.equal((await listOnly.json()).refused, "an enrolment from a surface names the drafts it sends");
+    assert.equal(((await listOnly.json()) as { refused: string }).refused, "an enrolment from a surface names the drafts it sends");
 
     const withKey = await attested(
       "/v1/enrol",
@@ -782,7 +782,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
       jwt,
     );
     assert.equal(withKey.status, 400);
-    assert.match((await withKey.json()).refused, /subjectKey is not a field/);
+    assert.match(((await withKey.json()) as { refused: string }).refused, /subjectKey is not a field/);
 
     const { personId, experimentId } = await fixtures();
     const proposed = await call("POST", "/v1/drafts", {
@@ -791,7 +791,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
     const draftId = ((await proposed.json()) as { draft: { id: string } }).draft.id;
     const noReason = await attested(`/v1/drafts/${draftId}/drop`, { subjectKey: "ada@example.com", reason: "  " }, jwt);
     assert.equal(noReason.status, 400);
-    assert.match((await noReason.json()).refused, /a drop says why/);
+    assert.match(((await noReason.json()) as { refused: string }).refused, /a drop says why/);
     assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
   });
 
@@ -801,7 +801,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
     const jwt = await sign();
     const source = await attested("/v1/source", { maxAge: 60, maxPeople: 1 }, jwt);
     assert.equal(source.status, 422);
-    assert.equal((await source.json()).refused, "this surface has no registry; nothing was called");
+    assert.equal(((await source.json()) as { refused: string }).refused, "this surface has no registry; nothing was called");
 
     const enrol = await attested(
       "/v1/enrol",
@@ -818,10 +818,10 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
       jwt,
     );
     assert.equal(enrol.status, 422);
-    assert.equal((await enrol.json()).refused, "this surface has no registry; nothing was called");
+    assert.equal(((await enrol.json()) as { refused: string }).refused, "this surface has no registry; nothing was called");
 
     const fromFile = await attested("/v1/lists", { key: "hand", fromFile: "people.csv" }, jwt);
     assert.equal(fromFile.status, 400);
-    assert.match((await fromFile.json()).refused, /from a run's result, never from a live query/);
+    assert.match(((await fromFile.json()) as { refused: string }).refused, /from a run's result, never from a live query/);
   });
 });

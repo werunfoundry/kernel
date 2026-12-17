@@ -1,10 +1,10 @@
 /**
- * The MCP tool table matches the GET routes plus approve. The guard is
- * « a GET, or approve »: propose_draft still falls. The counter-witness
- * removes only the approve name from the exception; another POST then
- * passes a guard whose message still says that. The instance's token is
- * required on the surface itself — no host control sits between the
- * request and the refusal.
+ * The MCP tool table matches the GET routes plus the acts a surface may
+ * start. The guard is « a GET, or an act a surface may start »: propose_draft
+ * still falls. The counter-witness removes one act name from the set; that
+ * POST then fails, and the message still says that. The instance's token is
+ * required on the surface itself — no host control sits between the request
+ * and the refusal.
  */
 
 import { strict as assert } from "node:assert";
@@ -19,8 +19,8 @@ import type { DomainManifest } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
-import { createMcp, tools, toolsAreGetsOrApprove } from "./mcp.js";
-import { APPROVE_PATH, queryFailure, routes } from "./server.js";
+import { createMcp, tools, toolsAreGetsOrSurfaceActs } from "./mcp.js";
+import { APPROVE_PATH, SURFACE_ACT_PATHS, queryFailure, routes } from "./server.js";
 
 const here = import.meta.dirname;
 const unguarded = join(here, `mcp-unguarded-${process.pid}.ts`);
@@ -31,38 +31,36 @@ after(() => {
 });
 
 describe("the MCP tool table", () => {
-  it("names exactly the GET routes and approve, and no other write", () => {
+  it("names exactly the GET routes and the surface acts, and no other write", () => {
     const expected = [
       ...routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`),
-      `post ${APPROVE_PATH}`,
+      ...[...SURFACE_ACT_PATHS].map((p) => `post ${p}`),
     ].sort();
     const named = tools.map((t) => `${t.method} ${t.path}`).sort();
     assert.deepEqual(named, expected);
     assert.ok(tools.some((t) => t.name === "approve" && t.method === "post" && t.path === APPROVE_PATH));
-    assert.ok(!tools.some((t) => t.method === "post" && t.name !== "approve"));
+    assert.ok(!tools.some((t) => t.method === "post" && !SURFACE_ACT_PATHS.has(t.path)));
   });
 
-  it("refuses a tool that is not a GET or approve", () => {
+  it("refuses a tool that is not a GET or a surface act", () => {
     const planted = [{ name: "propose_draft", method: "post" }];
-    assert.throws(() => toolsAreGetsOrApprove(planted), /a GET, or approve/);
-    toolsAreGetsOrApprove(tools);
+    assert.throws(() => toolsAreGetsOrSurfaceActs(planted), /a GET, or an act a surface may start/);
+    toolsAreGetsOrSurfaceActs(tools);
   });
 
-  it("without the approve name on the exception, the same planted write is not refused", async () => {
-    // Counter-witness: remove only `&& t.name === "approve"` from the
-    // exception. Another POST then passes a guard whose message still says
-    // « a GET, or approve ».
+  it("without one act name in the set, that planted write is refused and the message stands", async () => {
+    // Counter-witness: remove only `enrol` from SURFACE_ACT_NAMES. enrol then
+    // fails; the message still says « a GET, or an act a surface may start ».
     const source = readFileSync(join(here, "mcp.ts"), "utf8");
-    const stripped = source.replace(
-      't.method.toLowerCase() === "post" && t.name === "approve"',
-      't.method.toLowerCase() === "post"',
-    );
-    assert.notEqual(stripped, source, "the approve name was present to remove");
+    const needle = 'if (path === ENROL_PATH) return "enrol";';
+    assert.equal(source.split(needle).length, 2, "the enrol name is the one guard");
+    const stripped = source.replace(needle, 'if (path === ENROL_PATH) return "enrol-removed";');
     writeFileSync(unguarded, stripped);
     const mod = (await import(pathToFileURL(unguarded).href + `?t=${Date.now()}`)) as {
-      toolsAreGetsOrApprove: (table: { name: string; method: string }[]) => void;
+      toolsAreGetsOrSurfaceActs: (table: { name: string; method: string }[]) => void;
     };
-    assert.doesNotThrow(() => mod.toolsAreGetsOrApprove([{ name: "propose_draft", method: "post" }]));
+    assert.throws(() => mod.toolsAreGetsOrSurfaceActs([{ name: "enrol", method: "post" }]), /a GET, or an act a surface may start/);
+    assert.throws(() => mod.toolsAreGetsOrSurfaceActs([{ name: "propose_draft", method: "post" }]), /a GET, or an act a surface may start/);
   });
 });
 

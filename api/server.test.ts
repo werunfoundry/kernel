@@ -24,7 +24,7 @@ import type { Database } from "@werunfoundry/core/runtime/run";
 
 import type { AttestationConfig } from "./attest.js";
 import { tools } from "./mcp.js";
-import { createApi, logQuery, logRefusal, queryFailure, routes } from "./server.js";
+import { createApi, logQuery, logRefusal, queryFailure, routes, SURFACE_ACT_PATHS } from "./server.js";
 
 const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_api_${process.pid}`;
@@ -140,10 +140,10 @@ describe("the contract", () => {
     assert.equal(source.split(getRunFields).length, 3, "getRun names summary in the destructuring and the body");
   });
 
-  it("exposes every GET route as an MCP tool, and approve as the one write", () => {
+  it("exposes every GET route as an MCP tool, and every surface act as a write", () => {
     const expected = [
       ...routes.filter((r) => r.method === "get").map((r) => `${r.method} ${r.path}`),
-      "post /v1/drafts/{id}/approve",
+      ...[...SURFACE_ACT_PATHS].map((p) => `post ${p}`),
     ].sort();
     assert.deepEqual(tools.map((t) => `${t.method} ${t.path}`).sort(), expected);
   });
@@ -749,5 +749,79 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
     const res = await attested(`/v1/drafts/${draftId}/approve`, { renderedSubject: "Hi", renderedBody: "Hello", subjectKey: "ada@example.com" }, noSub);
     assert.equal(res.status, 401);
     assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
+  });
+
+  it("refuses a surface spend, an enrolment that names only the list, a key on enrol, and a drop without a reason (0098)", async () => {
+    const jwt = await sign();
+    const spend = await attested("/v1/source", { maxAge: 60, maxPeople: 1, live: true }, jwt);
+    assert.equal(spend.status, 422);
+    assert.equal((await spend.json()).refused, "a surface does not spend");
+    assert.equal((await rows("select count(*)::int as n from core.run where process_key like 'acquisition.source%'"))[0].n, 0);
+
+    const listOnly = await attested(
+      "/v1/enrol",
+      { sequence: "welcome", channel: "email", maxAge: 60, list: "the-list", experiment: "00000000-0000-4000-8000-000000000001", live: true, solicited: true },
+      jwt,
+    );
+    assert.equal(listOnly.status, 422);
+    assert.equal((await listOnly.json()).refused, "an enrolment from a surface names the drafts it sends");
+
+    const withKey = await attested(
+      "/v1/enrol",
+      {
+        sequence: "welcome",
+        channel: "email",
+        maxAge: 60,
+        list: "the-list",
+        experiment: "00000000-0000-4000-8000-000000000001",
+        live: true,
+        draftIds: ["00000000-0000-4000-8000-000000000002"],
+        subjectKey: "ada@example.com",
+        solicited: true,
+      },
+      jwt,
+    );
+    assert.equal(withKey.status, 400);
+    assert.match((await withKey.json()).refused, /subjectKey is not a field/);
+
+    const { personId, experimentId } = await fixtures();
+    const proposed = await call("POST", "/v1/drafts", {
+      body: { experimentId, personId, step: 1, renderedSubject: "Hi", renderedBody: "Hello Ada", autonomyAfter: 5, actor: { type: "agent", id: "writer" } },
+    });
+    const draftId = ((await proposed.json()) as { draft: { id: string } }).draft.id;
+    const noReason = await attested(`/v1/drafts/${draftId}/drop`, { subjectKey: "ada@example.com", reason: "  " }, jwt);
+    assert.equal(noReason.status, 400);
+    assert.match((await noReason.json()).refused, /a drop says why/);
+    assert.equal((await rows("select state from acquisition.draft where id = $1", [draftId]))[0].state, "awaiting_review");
+  });
+
+  it("refuses source and enrol without a registry, and a list from a file (0098)", async () => {
+    // This surface has attestation and no registry: the spend and enrol
+    // routes refuse before anything is called.
+    const jwt = await sign();
+    const source = await attested("/v1/source", { maxAge: 60, maxPeople: 1 }, jwt);
+    assert.equal(source.status, 422);
+    assert.equal((await source.json()).refused, "this surface has no registry; nothing was called");
+
+    const enrol = await attested(
+      "/v1/enrol",
+      {
+        sequence: "welcome",
+        channel: "email",
+        maxAge: 60,
+        list: "the-list",
+        experiment: "00000000-0000-4000-8000-000000000001",
+        draftIds: ["00000000-0000-4000-8000-000000000002"],
+        live: true,
+        solicited: true,
+      },
+      jwt,
+    );
+    assert.equal(enrol.status, 422);
+    assert.equal((await enrol.json()).refused, "this surface has no registry; nothing was called");
+
+    const fromFile = await attested("/v1/lists", { key: "hand", fromFile: "people.csv" }, jwt);
+    assert.equal(fromFile.status, 400);
+    assert.match((await fromFile.json()).refused, /from a run's result, never from a live query/);
   });
 });

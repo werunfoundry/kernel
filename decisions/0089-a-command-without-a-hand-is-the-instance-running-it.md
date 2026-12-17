@@ -1,5 +1,10 @@
 # 0089 — A command without a hand is the instance running it
 
+> Completed by [0098](0098-a-surface-may-start-what-stays-inside-and-names-what-leaves.md):
+> a person on a network surface may start an act the route reaches in
+> runtime; that is not the instance running a command, and no route
+> launches one.
+
 Completes [0057](0057-a-newly-protected-account-is-stopped-when-a-run-looks.md)
 and [0039](0039-events-are-pulled-and-kept-decisions-are-a-persons.md).
 What calls a command that is not a person's is the instance, running the

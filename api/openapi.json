@@ -3,13 +3,13 @@
   "info": {
     "title": "kernel",
     "version": "0.1.0",
-    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person — except an attested approve (0093): the attestation says who, and actorId is that identity."
+    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person — except an attested act (0093, 0098): the attestation says who, and actorId is that identity. A surface may start sourcing as a rehearsal, constitute a list, draft from a list, drop a draft, enrol naming the drafts it sends, and approve."
   },
   "security": [{ "instanceToken": [] }],
   "components": {
     "securitySchemes": {
-      "instanceToken": { "type": "http", "scheme": "bearer", "description": "The instance's token, at least 32 characters. Approve needs a verified attestation instead (0093)." },
-      "attestation": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "An attestation the host's issuer signed. Required for approve; actorId is the verified sub (0093)." }
+      "instanceToken": { "type": "http", "scheme": "bearer", "description": "The instance's token, at least 32 characters. A person's act needs a verified attestation instead (0093, 0098)." },
+      "attestation": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "An attestation the host's issuer signed. Required for a person's act on this surface; actorId is the verified sub (0093, 0098)." }
     },
     "schemas": {
       "Actor": {
@@ -248,6 +248,142 @@
           "200": { "description": "The lists.", "content": { "application/json": { "schema": { "type": "object", "properties": { "lists": { "type": "array", "items": { "$ref": "#/components/schemas/ListKey" } } } } } } },
           "401": { "description": "No token, or not the instance's." }
         }
+      },
+      "post": {
+        "operationId": "constituteList",
+        "summary": "Constitute and seal a list from a sourcing run's kept people (0098, 0092). Needs a verified attestation. Not from a file.",
+        "security": [{ "attestation": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["key", "fromRun"],
+                "properties": {
+                  "key": { "type": "string" },
+                  "fromRun": { "type": "string", "format": "uuid" },
+                  "description": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Constituted and sealed." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "The list already exists, or the run cannot be selected from." }
+        }
+      }
+    },
+    "/v1/source": {
+      "post": {
+        "operationId": "sourceRehearsal",
+        "summary": "Rehearse sourcing (0098). Always dry: a surface does not spend. Needs a verified attestation and a registry on the surface.",
+        "security": [{ "attestation": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["maxAge", "maxPeople"],
+                "properties": {
+                  "maxAge": { "type": "integer", "minimum": 1 },
+                  "maxPeople": { "type": "integer", "minimum": 1 },
+                  "want": { "type": "array", "items": { "type": "string" } },
+                  "perCompany": { "type": "integer", "minimum": 1 },
+                  "limit": { "type": "integer", "minimum": 1 },
+                  "live": { "type": "boolean", "description": "Must be absent or false. True is refused." }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Rehearsal report." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "live was true, or the surface has no registry." }
+        }
+      }
+    },
+    "/v1/drafts/from-list": {
+      "post": {
+        "operationId": "draftFromList",
+        "summary": "Propose drafts from a sealed list (0098). Live permitted: drafts stay inside. Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["list", "experiment", "template", "autonomyAfter"],
+                "properties": {
+                  "list": { "type": "string" },
+                  "experiment": { "type": "string", "format": "uuid" },
+                  "template": { "type": "string", "format": "uuid" },
+                  "autonomyAfter": { "type": "integer", "minimum": 1 },
+                  "live": { "type": "boolean" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Draft report." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "The list is not sealed, or the gate refused." }
+        }
+      }
+    },
+    "/v1/enrol": {
+      "post": {
+        "operationId": "enrolFromList",
+        "summary": "Enrol from a sealed list (0098). Rehearsal may name the list. Live names the draft ids it sends. No subject's key. Needs a verified attestation and a registry.",
+        "security": [{ "attestation": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["sequence", "channel", "maxAge", "list", "experiment"],
+                "properties": {
+                  "sequence": { "type": "string" },
+                  "channel": { "type": "string" },
+                  "maxAge": { "type": "integer", "minimum": 1 },
+                  "list": { "type": "string" },
+                  "experiment": { "type": "string", "format": "uuid" },
+                  "live": { "type": "boolean" },
+                  "draftIds": { "type": "array", "items": { "type": "string", "format": "uuid" }, "description": "Required when live. The drafts this call sends." },
+                  "solicited": { "type": "boolean" },
+                  "capMax": { "type": "integer", "minimum": 1 },
+                  "capDays": { "type": "integer", "minimum": 1 },
+                  "reactiveWithin": { "type": "integer", "minimum": 1 },
+                  "senders": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Enrolment report." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "Live without draft ids, or no registry." }
+        }
       }
     },
     "/v1/lists/{key}/members": {
@@ -353,6 +489,38 @@
           "403": { "description": "The instance bearer alone, or no verified identity.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } },
           "404": { "description": "No such draft." },
           "422": { "description": "The subject key does not match, or the gate refused it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Refused" } } } }
+        }
+      }
+    },
+    "/v1/drafts/{id}/drop": {
+      "post": {
+        "operationId": "dropDraft",
+        "summary": "Drop one draft before it is queued (0098). Needs a verified attestation, a reason, and the subject's key.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["reason", "subjectKey"],
+                "properties": {
+                  "reason": { "type": "string" },
+                  "subjectKey": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Dropped." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "404": { "description": "No such draft." },
+          "422": { "description": "The subject key does not match, or the draft is past dropping." }
         }
       }
     },

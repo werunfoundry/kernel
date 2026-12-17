@@ -7,8 +7,9 @@
  */
 
 import { strict as assert } from "node:assert";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -357,6 +358,46 @@ describe("an enrolment from a list carries the kernel's messages (0064)", { skip
     await drafted(experimentId, ada, templates, [false, false]);
     const r = await run(request(experimentId));
     assert.deepEqual(await skipsOf(r.runId), [["not_drafted", "no approved draft: every step of the sequence carries one (decision 0064)"]]);
+  });
+
+  it("when draftIds names one person's drafts, only that person is enrolled (0098)", async () => {
+    const ada = await aPerson("ada@example.com", "example.com");
+    const bo = await aPerson("bo@example.com", "example.com");
+    const { experimentId, templates } = await aCampaign([{ personId: ada }, { personId: bo }]);
+    const adaDrafts = await drafted(experimentId, ada, templates);
+    await drafted(experimentId, bo, templates);
+    const named = await run(request(experimentId, { draftIds: adaDrafts }));
+    assert.equal(named.enrolled.length, 1);
+    assert.deepEqual(world.enrolments.map((e) => emailOf(e.person)), ["ada@example.com"]);
+    assert.deepEqual((await skipsOf(named.runId)).map(([reason]) => reason), ["not_drafted"]);
+
+    // Without the filter the command still takes every approved draft.
+    world.enrolments = [];
+    world.held.clear();
+    const all = await run(request(experimentId));
+    assert.equal(all.enrolled.length, 2);
+    assert.deepEqual(world.enrolments.map((e) => emailOf(e.person)).sort(), ["ada@example.com", "bo@example.com"]);
+  });
+
+  it("without the draftIds filter, naming one person's drafts enrols everyone (0098 counter-witness)", async () => {
+    const source = readFileSync(join(import.meta.dirname, "enrol.ts"), "utf8");
+    const needle = "const named = request.fromList.draftIds ? new Set(request.fromList.draftIds) : undefined;";
+    assert.equal(source.split(needle).length, 2, "the draftIds filter is one guard");
+    const unguarded = join(import.meta.dirname, `enrol-unguarded-${process.pid}.ts`);
+    writeFileSync(unguarded, source.replace(needle, "const named = undefined;"));
+    try {
+      const mod = (await import(pathToFileURL(unguarded).href + `?t=${Date.now()}`)) as { enrol: typeof enrol };
+      const ada = await aPerson("ada@example.com", "example.com");
+      const bo = await aPerson("bo@example.com", "example.com");
+      const { experimentId, templates } = await aCampaign([{ personId: ada }, { personId: bo }]);
+      const adaDrafts = await drafted(experimentId, ada, templates);
+      await drafted(experimentId, bo, templates);
+      const r = await mod.enrol({ db, registry, identity, fingerprints: register }, request(experimentId, { draftIds: adaDrafts }));
+      assert.equal(r.enrolled.length, 2);
+      assert.deepEqual(world.enrolments.map((e) => emailOf(e.person)).sort(), ["ada@example.com", "bo@example.com"]);
+    } finally {
+      rmSync(unguarded, { force: true });
+    }
   });
 
   it("skips a person whose message the gate refuses, and reaches nobody", async () => {

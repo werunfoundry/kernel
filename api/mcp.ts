@@ -2,10 +2,11 @@
  * mcp — the kernel's surface over Streamable HTTP (stateless).
  *
  * The tool table sits beside `routes`. A tool names a route; the test holds
- * them equal for the reads and for approve, and refuses any other write. The
- * instance's token is compared here, as `createApi` does: a shared bearer,
- * not an identity (decision 0090). Approve needs a verified attestation
- * (0093); the instance bearer alone does not write a person.
+ * them equal for the reads and for the acts a surface may start, and refuses
+ * any other write. The instance's token is compared here, as `createApi`
+ * does: a shared bearer, not an identity (decision 0090). A person's act
+ * needs a verified attestation (0093, 0098); the instance bearer alone does
+ * not write a person.
  */
 
 import { createHash } from "node:crypto";
@@ -23,8 +24,17 @@ import type { Database } from "@werunfoundry/core/runtime/run";
 
 import type { AttestationConfig, VerifiedClaims } from "./attest.js";
 import { resourceOf } from "./protected-resource.js";
+import type { IdentityVocabulary } from "@werunfoundry/core/identity";
+import type { Registry } from "@werunfoundry/core/runtime/resolve";
+
 import {
   APPROVE_PATH,
+  CONSTITUTE_PATH,
+  DRAFT_FROM_LIST_PATH,
+  DROP_PATH,
+  ENROL_PATH,
+  SOURCE_PATH,
+  SURFACE_ACT_PATHS,
   BadRequest,
   logQuery,
   logRefusal,
@@ -44,11 +54,25 @@ export type McpDeps = {
   /**
    * When the host names the four values, this surface verifies a presented
    * token itself. The entry does not (decision 0090). A verified token opens
-   * the reads. Approve needs that verification: the instance bearer alone
-   * does not write a person (0093).
+   * the reads. A person's act needs that verification: the instance bearer
+   * alone does not write a person (0093, 0098).
    */
   attestation?: AttestationConfig;
+  registry?: Registry;
+  identity?: IdentityVocabulary;
 };
+
+const SURFACE_ACT_NAMES = new Set(
+  [...SURFACE_ACT_PATHS].map((path) => {
+    if (path === APPROVE_PATH) return "approve";
+    if (path === DROP_PATH) return "drop";
+    if (path === SOURCE_PATH) return "source";
+    if (path === CONSTITUTE_PATH) return "constitute";
+    if (path === DRAFT_FROM_LIST_PATH) return "draft_from_list";
+    if (path === ENROL_PATH) return "enrol";
+    return path;
+  }),
+);
 
 /** One tool, bound to one route. The method is part of the table so a write cannot hide as a name. */
 export type McpTool = {
@@ -84,26 +108,54 @@ export const tools: readonly McpTool[] = [
     method: "post",
     path: APPROVE_PATH,
   },
+  {
+    name: "drop",
+    description: "Drop one draft before it is queued. Needs a verified attestation, a reason, and the subject's key (0098).",
+    method: "post",
+    path: DROP_PATH,
+  },
+  {
+    name: "source",
+    description: "Rehearse sourcing. Always dry: a surface does not spend (0098). Needs a verified attestation and a registry.",
+    method: "post",
+    path: SOURCE_PATH,
+  },
+  {
+    name: "constitute",
+    description: "Constitute and seal a list from a sourcing run. Needs a verified attestation (0098, 0092).",
+    method: "post",
+    path: CONSTITUTE_PATH,
+  },
+  {
+    name: "draft_from_list",
+    description: "Propose drafts from a sealed list. Live permitted: drafts stay inside (0098).",
+    method: "post",
+    path: DRAFT_FROM_LIST_PATH,
+  },
+  {
+    name: "enrol",
+    description: "Enrol from a sealed list. Live names the draft ids it sends; no subject's key (0098).",
+    method: "post",
+    path: ENROL_PATH,
+  },
   { name: "list_person_enrolments", description: "Enrolment state of one person, at most 100.", method: "get", path: "/v1/people/{id}/enrolments" },
   { name: "erasure_plan", description: "What erasure of one person would touch, without changing anything.", method: "get", path: "/v1/people/{id}/erasure" },
 ];
 
 /**
- * A GET, or approve. Any other write is refused. The counter-witness removes
- * only the approve name from the exception; another POST then passes a guard
- * whose message still says « a GET, or approve ».
+ * A GET, or an act a surface may start. Any other write is refused. The
+ * counter-witness removes one act name from the set; that POST then fails,
+ * and the message still says « a GET, or an act a surface may start ».
  */
-export function toolsAreGetsOrApprove(table: readonly { name: string; method: string }[]): void {
+export function toolsAreGetsOrSurfaceActs(table: readonly { name: string; method: string }[]): void {
   for (const t of table) {
-    const allowed = t.method.toLowerCase() === "get" || (t.method.toLowerCase() === "post" && t.name === "approve");
+    const allowed =
+      t.method.toLowerCase() === "get" || (t.method.toLowerCase() === "post" && SURFACE_ACT_NAMES.has(t.name));
     if (!allowed) {
-      throw new Error(`MCP tool ${t.name} points at ${t.method}; a GET, or approve`);
+      throw new Error(`MCP tool ${t.name} points at ${t.method}; a GET, or an act a surface may start`);
     }
   }
 }
-
-/** @deprecated Prefer toolsAreGetsOrApprove. Kept so a strip of the old name still finds the guard. */
-export const toolsAreReads = toolsAreGetsOrApprove;
 
 type Reply = { status: number; body: unknown; queryFailed?: string };
 
@@ -124,14 +176,9 @@ async function invoke(
   if (tool.path === "/v1/experiments" && typeof args.status === "string") query.set("status", args.status);
   if (tool.path === "/v1/drafts" && typeof args.state === "string") query.set("state", args.state);
   if (tool.path === "/v1/experiments/{id}/drafts" && typeof args.state === "string") query.set("state", args.state);
-  const body =
-    tool.name === "approve"
-      ? {
-          renderedSubject: args.renderedSubject,
-          renderedBody: args.renderedBody,
-          subjectKey: args.subjectKey,
-        }
-      : undefined;
+  const body = SURFACE_ACT_NAMES.has(tool.name)
+    ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== "id" && k !== "key" && k !== "slug"))
+    : undefined;
   try {
     return await route.handler({ ...deps } as ApiDeps, {
       params,
@@ -176,7 +223,7 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
   const expected = digest(deps.token);
   const resource = resourceOf(deps.attestation);
   const challenge = resource ? `Bearer resource_metadata="${resource.url}"` : undefined;
-  toolsAreGetsOrApprove(tools);
+  toolsAreGetsOrSurfaceActs(tools);
   // Loaded on the first presented token, and kept: the key set is remembered
   // for the life of this surface. Absent the four values, `jose` is not loaded.
   let attestation: Promise<(token: string) => Promise<VerifiedClaims>> | undefined;
@@ -293,6 +340,17 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
           async ({ state }) => show(await invoke(deps, toolOf("list_drafts"), { state })),
         );
 
+        const asPerson = async (name: string, args: Record<string, unknown>) => {
+          // The instance bearer alone does not write a person (0093, 0098).
+          if (!claims) {
+            return show({
+              status: 403,
+              body: { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)", requestId },
+            });
+          }
+          return show(await invoke(deps, toolOf(name), args, claims));
+        };
+
         server.registerTool(
           "approve",
           {
@@ -304,16 +362,78 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
               subjectKey: z.string(),
             },
           },
-          async ({ id, renderedSubject, renderedBody, subjectKey }) => {
-            // The instance bearer alone does not write a person (0093).
-            if (!claims) {
-              return show({
-                status: 403,
-                body: { refused: "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)", requestId },
-              });
-            }
-            return show(await invoke(deps, toolOf("approve"), { id, renderedSubject, renderedBody, subjectKey }, claims));
+          async (args) => asPerson("approve", args),
+        );
+
+        server.registerTool(
+          "drop",
+          {
+            description: toolOf("drop").description,
+            inputSchema: { id: z.string().uuid(), reason: z.string(), subjectKey: z.string() },
           },
+          async (args) => asPerson("drop", args),
+        );
+
+        server.registerTool(
+          "source",
+          {
+            description: toolOf("source").description,
+            inputSchema: {
+              maxAge: z.number().int().min(1),
+              maxPeople: z.number().int().min(1),
+              want: z.array(z.string()).optional(),
+              perCompany: z.number().int().min(1).optional(),
+              limit: z.number().int().min(1).optional(),
+              live: z.boolean().optional(),
+            },
+          },
+          async (args) => asPerson("source", args),
+        );
+
+        server.registerTool(
+          "constitute",
+          {
+            description: toolOf("constitute").description,
+            inputSchema: { key: z.string(), fromRun: z.string().uuid(), description: z.string().optional() },
+          },
+          async (args) => asPerson("constitute", args),
+        );
+
+        server.registerTool(
+          "draft_from_list",
+          {
+            description: toolOf("draft_from_list").description,
+            inputSchema: {
+              list: z.string(),
+              experiment: z.string().uuid(),
+              template: z.string().uuid(),
+              autonomyAfter: z.number().int().min(1),
+              live: z.boolean().optional(),
+            },
+          },
+          async (args) => asPerson("draft_from_list", args),
+        );
+
+        server.registerTool(
+          "enrol",
+          {
+            description: toolOf("enrol").description,
+            inputSchema: {
+              sequence: z.string(),
+              channel: z.string(),
+              maxAge: z.number().int().min(1),
+              list: z.string(),
+              experiment: z.string().uuid(),
+              live: z.boolean().optional(),
+              draftIds: z.array(z.string().uuid()).optional(),
+              solicited: z.boolean().optional(),
+              capMax: z.number().int().min(1).optional(),
+              capDays: z.number().int().min(1).optional(),
+              reactiveWithin: z.number().int().min(1).optional(),
+              senders: z.array(z.string()).optional(),
+            },
+          },
+          async (args) => asPerson("enrol", args),
         );
 
         server.registerTool(

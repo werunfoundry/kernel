@@ -22,6 +22,7 @@ import type {
   ProviderBinding,
   Severity,
   TruthDoc,
+  TruthEntry,
   ValidationIssue,
   ValidationResult,
 } from "./types.js";
@@ -187,6 +188,25 @@ export const truthDocSchema = z.object({
   spec: z.unknown().optional(),
   notes: z.record(z.string(), relativePath).optional(),
 });
+
+/** A said entry (0097). Not a note: author, date, text; a correction names another. */
+export const truthEntrySchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/i, "letters, digits, dash and underscore"),
+    form: z.enum(["interview", "finding", "correction"]),
+    by: z.string().min(1),
+    at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "an ISO calendar date"),
+    text: z.string().min(1),
+    corrects: z.string().min(1).optional(),
+  })
+  .superRefine((entry, ctx) => {
+    if (entry.form === "correction" && entry.corrects === undefined) {
+      ctx.addIssue({ code: "custom", path: ["corrects"], message: "a correction names the entry it corrects" });
+    }
+    if (entry.form !== "correction" && entry.corrects !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["corrects"], message: "only a correction names another entry" });
+    }
+  });
 
 /* -------------------------------------------------------------------------- */
 /* Running them                                                                */
@@ -485,6 +505,34 @@ export function validateTruth(
   return out.ok ? { ...out, truth: t as TruthDoc } : out;
 }
 
+/**
+ * Validate one said entry (0097). Cross-file checks — does a correction name
+ * an entry that exists — need the whole set and live in `loadTruthEntries`.
+ */
+export function validateTruthEntry(input: unknown): ValidationResult & { entry?: TruthEntry } {
+  const parsed = truthEntrySchema.safeParse(input);
+  if (!parsed.success) return result(fromZod(parsed.error, ""));
+  return { ok: true, issues: [], entry: parsed.data };
+}
+
+/**
+ * The markdown a person reads when they write (0097). Order is by date, then
+ * id. A correction does not replace the entry it names: both appear. The
+ * drafting command does not send this; it keeps copying the template.
+ */
+export function composeEntries(entries: readonly TruthEntry[]): string {
+  const ordered = [...entries].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+  return ordered
+    .map((e) => {
+      const head =
+        e.form === "correction" && e.corrects
+          ? `### ${e.form} — ${e.by}, ${e.at} (corrects ${e.corrects})`
+          : `### ${e.form} — ${e.by}, ${e.at}`;
+      return `${head}\n\n${e.text.trim()}`;
+    })
+    .join("\n\n");
+}
+
 /* -------------------------------------------------------------------------- */
 /* The contract and the schemas are the same thing                             */
 /* -------------------------------------------------------------------------- */
@@ -514,5 +562,6 @@ export type _IdentityKeyKindMatches = Expect<
 export type _ProviderBindingMatches = Expect<
   Mutual<z.infer<typeof providerBindingSchema>, ProviderBinding>
 >;
+export type _TruthEntryMatches = Expect<Mutual<z.infer<typeof truthEntrySchema>, TruthEntry>>;
 
 export type { ValidationIssue, ValidationResult };

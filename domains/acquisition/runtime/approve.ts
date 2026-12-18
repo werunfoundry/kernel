@@ -85,10 +85,18 @@ export async function approveAsPerson(
     trigger: Trigger;
     renderedSubject: string | null;
     renderedBody: string;
+    /** Verified operator label (0099). Copied onto the run; not attribution. */
+    actorLabel?: string;
   },
 ): Promise<{ runId: string; decided: Decided }> {
   const by = input.by.trim();
-  const open = await openRun(db, { processKey: "acquisition.draft.approve", trigger: input.trigger, actor: { type: "human", id: by }, dryRun: false });
+  const open = await openRun(db, {
+    processKey: "acquisition.draft.approve",
+    trigger: input.trigger,
+    actor: { type: "human", id: by },
+    ...(input.actorLabel ? { actorLabel: input.actorLabel } : {}),
+    dryRun: false,
+  });
   try {
     const decided = await approve(
       db,

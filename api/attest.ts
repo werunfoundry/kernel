@@ -33,6 +33,11 @@ export type VerifiedClaims = {
   exp: number;
   /** The identity the issuer signed. Written as actorId for an attested approve (0093). */
   sub: string;
+  /**
+   * Operator email when the host named the `email` scope and the token carried
+   * a non-empty claim (0099). Written as actorLabel. Absent otherwise.
+   */
+  email?: string;
   aud?: string;
   scope?: string[];
 };
@@ -160,10 +165,20 @@ export function createAttestation(config: AttestationConfig): (token: string) =>
     if (typeof iss !== "string" || typeof exp !== "number") throw new Error("the token was refused");
     // The identity the issuer signed. Without it there is nobody to write as actorId.
     if (typeof sub !== "string" || sub.trim() === "") throw new Error("the token carries no identity");
+    // Same gesture as sub (0099): when the host named email, the claim is checked.
+    let email: string | undefined;
+    if (scopes.includes("email")) {
+      const carried = payload.email;
+      if (typeof carried !== "string" || carried.trim() === "") {
+        throw new Error("the token carries no email");
+      }
+      email = carried.trim();
+    }
     return {
       iss,
       exp,
       sub,
+      ...(email !== undefined ? { email } : {}),
       ...(audience !== "" ? { aud: audience } : {}),
       ...(scopes.length > 0 ? { scope: scopes } : {}),
     };

@@ -153,6 +153,37 @@ describe("each guard falls alone", () => {
     await assert.rejects(verify(await token({ scope: "other" })), /the token does not carry the scope/);
   });
 
+  it("when the host named email, requires a non-empty email claim and returns it (0099)", async () => {
+    const { signing, host } = await world();
+    const verify = createAttestation({
+      issuer: host.origin,
+      jwks: host.jwks,
+      audience: "audience",
+      scopes: [SCOPE, "email"],
+    });
+    const withEmail = await sign(
+      signing.privateKey,
+      host.origin,
+      { scope: `${SCOPE} email`, aud: "audience", sub: "person", email: "ops@example.com" },
+      "k1",
+    );
+    const claims = await verify(withEmail);
+    assert.deepEqual(claims, checked(host.origin, claims.exp, { sub: "person", aud: "audience", scope: [SCOPE, "email"], email: "ops@example.com" }));
+    const without = await sign(
+      signing.privateKey,
+      host.origin,
+      { scope: `${SCOPE} email`, aud: "audience", sub: "person" },
+      "k1",
+    );
+    await assert.rejects(verify(without), /the token carries no email/);
+  });
+
+  it("ignores an email claim when the host did not name that scope", async () => {
+    const { verify, token } = await world();
+    const claims = await verify(await token({ email: "ops@example.com" }));
+    assert.equal("email" in claims, false);
+  });
+
   it("refuses a signature from a key the set does not hold", async () => {
     const { host } = await world();
     const other = await key("other");

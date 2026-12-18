@@ -36,6 +36,11 @@ export interface OpenRunInput {
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
   /**
+   * Operator label beside actorId (0099). Copied from a verified claim on
+   * attested acts; never from the body. Omitted stays null.
+   */
+  actorLabel?: string;
+  /**
    * Recorded, not inferred. A dry run never followed by a real one is a fact
    * worth keeping — it is the difference between "we decided not to" and "we
    * forgot".
@@ -98,6 +103,7 @@ export async function openRun(db: Database, input: OpenRunInput): Promise<OpenRu
       trigger: input.trigger,
       actorType: input.actor.type,
       actorId: input.actor.id ?? null,
+      actorLabel: input.actorLabel ?? null,
       eventId: input.eventId ?? null,
       dryRun: input.dryRun,
     })

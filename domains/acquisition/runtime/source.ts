@@ -104,6 +104,8 @@ export interface SourceRequest {
   dryRun: boolean;
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
+  /** Verified operator label on attested acts (0099). */
+  actorLabel?: string;
   /**
    * A find (decision 0100): stop before completion, write each person past
    * the free exclusions `found`, and, live, make the working set `key` of
@@ -638,6 +640,7 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
     processKey: "acquisition.source",
     trigger: request.trigger,
     actor: request.actor,
+    ...(request.actorLabel ? { actorLabel: request.actorLabel } : {}),
     dryRun: request.dryRun,
   });
   const ctx: CallContext = open.context;
@@ -854,6 +857,8 @@ export interface CompleteRequest {
   dryRun: boolean;
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
+  /** Verified operator label on attested acts (0099). */
+  actorLabel?: string;
 }
 
 /**
@@ -889,6 +894,7 @@ export async function completeWorkingSet(deps: SourceDeps, request: CompleteRequ
     processKey: "acquisition.working_set.complete",
     trigger: request.trigger,
     actor: request.actor,
+    ...(request.actorLabel ? { actorLabel: request.actorLabel } : {}),
     dryRun: request.dryRun,
   });
   const ctx: CallContext = open.context;

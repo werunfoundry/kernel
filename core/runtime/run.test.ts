@@ -71,7 +71,22 @@ describe("the run recorder", { skip: url ? false : "TEST_DATABASE_URL is not set
     assert.equal(row?.status, "running");
     assert.equal(row?.dryRun, true);
     assert.equal(row?.actorId, "tester");
+    assert.equal(row?.actorLabel, null);
     assert.equal(row?.finishedAt, null);
+  });
+
+  it("stores an optional actor label beside the id (0099)", async () => {
+    const open = await openRun(db, {
+      processKey: "test.label",
+      trigger: "surface",
+      actor: { type: "human", id: "user_example" },
+      actorLabel: "ops@example.com",
+      dryRun: false,
+    });
+    const row = await read(open.id);
+    assert.equal(row?.actorId, "user_example");
+    assert.equal(row?.actorLabel, "ops@example.com");
+    await open.finish({ status: "succeeded" });
   });
 
   it("omits the actor id rather than carrying a null through the context", async () => {

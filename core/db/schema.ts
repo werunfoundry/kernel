@@ -124,6 +124,12 @@ export const run = core.table(
 
     actorType: actorType("actor_type").notNull(),
     actorId: text("actor_id"),
+    /**
+     * Operator email at the act, copied from a verified claim when the host
+     * named the email scope (0099). Not identity: actorId stays the sub.
+     * Null for cron, terminal, and hosts that did not require email.
+     */
+    actorLabel: text("actor_label"),
 
     eventId: uuid("event_id").references(() => event.id, { onDelete: "set null" }),
 

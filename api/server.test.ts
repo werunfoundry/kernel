@@ -52,13 +52,13 @@ const spec = JSON.parse(readFileSync(join(import.meta.dirname, "openapi.json"), 
 };
 /** The two destructurings that put `summary` on the wire (0091). */
 const listRunFields =
-  "{ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }";
+  "{ id, processKey: key, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary }";
 const getRunFields =
-  "{ id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }";
+  "{ id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary }";
 const listRunFieldsWithoutSummary =
-  "{ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error }";
+  "{ id, processKey: key, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error }";
 const getRunFieldsWithoutSummary =
-  "{ id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error }";
+  "{ id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error }";
 
 before(async () => {
   if (!base) return;

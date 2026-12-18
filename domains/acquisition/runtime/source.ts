@@ -51,7 +51,8 @@
  * advances all the same: examining is a fact. `completeWorkingSet` is the
  * second half: it pays for the members still included, and runs steps 4 to
  * 6 on them, without the company pass, the cursor or the target list's
- * candidates.
+ * candidates. Completing a working set submits, then collects (0101):
+ * `completeWorkingSet` refuses, and the two acts live in `complete.ts`.
  */
 
 import { createHash } from "node:crypto";
@@ -196,7 +197,7 @@ export interface SourceReport {
    * (0100): its members included and set aside, and, for a completion, how
    * many it answered for.
    */
-  workingSet?: { key: string; included: number; setAside: number; completed?: number };
+  workingSet?: { key: string; included: number; setAside: number; completed?: number; remainingToSubmit?: number; pendingCollect?: number };
   /** Whether the run row was closed with this outcome. */
   recorded: boolean;
 }
@@ -216,7 +217,7 @@ export interface SourceDeps {
   summaryOf?: (report: SourceReport) => RunSummary | undefined;
 }
 
-class Stop extends Error {}
+export class Stop extends Error {}
 
 /**
  * What is kept of a sentence the run records — a stop, an exclusion's
@@ -227,7 +228,7 @@ const RECORDED = 8_000;
 const bounded = (s: string) => (s.length <= RECORDED ? s : `${s.slice(0, RECORDED)} …(cut at ${RECORDED} characters)`);
 
 const keysOf = (p: Identity) => p.keys.map((k) => `${k.kind}:${k.network ?? ""}:${k.value}`).sort();
-const subjectOfPerson = (p: Identity) => `person:${createHash("sha256").update(keysOf(p).join("\n")).digest("hex").slice(0, 32)}`;
+export const subjectOfPerson = (p: Identity) => `person:${createHash("sha256").update(keysOf(p).join("\n")).digest("hex").slice(0, 32)}`;
 const subjectOfCompany = (c: TargetCompany) => `company:${c.domain ?? c.externalId ?? c.name ?? JSON.stringify(c)}`;
 
 function total(costs: { provider: string; cost: Cost }[]) {
@@ -337,7 +338,7 @@ async function knownToCrm(crm: Crm, hosts: string[], ctx: CallContext): Promise<
   return known;
 }
 
-function emptyReport(runId: string, dryRun: boolean): SourceReport {
+export function emptyReport(runId: string, dryRun: boolean): SourceReport {
   return {
     runId,
     dryRun,
@@ -359,10 +360,10 @@ function emptyReport(runId: string, dryRun: boolean): SourceReport {
   };
 }
 
-type Note = (l: Looked, subject: string) => Promise<void>;
+export type Note = (l: Looked, subject: string) => Promise<void>;
 
 /** Kept in the report and in `sourcing_result`, dry run or not. */
-function noter(db: Database, runId: string, report: SourceReport): Note {
+export function noter(db: Database, runId: string, report: SourceReport): Note {
   return async (l, subject) => {
     report.looked.push(l);
     await db
@@ -406,7 +407,7 @@ function displayOf(d: { fullName?: string; title?: string } | undefined): Displa
  * domain, as a host, with the other keys the target list attested (0024,
  * 0029). A key the vocabulary refuses is not passed on as if it were good.
  */
-function companyIdentityOf(company: TargetCompany, host: string, vocabulary: IdentityVocabulary): { identity: Identity } | { malformed: string } {
+export function companyIdentityOf(company: TargetCompany, host: string, vocabulary: IdentityVocabulary): { identity: Identity } | { malformed: string } {
   const identity = normalizeIdentity(
     { subject: "company", keys: [{ kind: "domain", value: host }, ...(company.identity?.keys.filter((k) => k.kind !== "domain") ?? [])] },
     vocabulary,
@@ -416,7 +417,7 @@ function companyIdentityOf(company: TargetCompany, host: string, vocabulary: Ide
 }
 
 /** Protection, read whole and fresh (0019); unreadable stops the run. */
-async function protectionFor(deps: SourceDeps, targets: TargetList, maxAgeMinutes: number, now: () => Date, report: SourceReport, ctx: CallContext): Promise<Protection> {
+export async function protectionFor(deps: SourceDeps, targets: TargetList, maxAgeMinutes: number, now: () => Date, report: SourceReport, ctx: CallContext): Promise<Protection> {
   // The customers a person acknowledged as uncovered (0034): read here,
   // never written by a run.
   const acknowledged = await readAcknowledged(deps.db);
@@ -434,7 +435,7 @@ async function protectionFor(deps: SourceDeps, targets: TargetList, maxAgeMinute
 }
 
 /** What steps 4 to 6 need of the run they are in: a full pass's, or a completion's (0100). */
-interface PersonPass {
+export interface PersonPass {
   deps: SourceDeps;
   ctx: CallContext;
   want: string[];
@@ -448,7 +449,7 @@ interface PersonPass {
   excludedCosts: { provider: string; cost: Cost }[];
 }
 
-interface Someone {
+export interface Someone {
   company: TargetCompany;
   companyIdentity: Identity;
   /** As found, before completion. */
@@ -466,10 +467,20 @@ interface Someone {
  * refused them for a reason that is theirs: from then on they were looked
  * at, and paying again would buy the same answer.
  */
-async function completeAndKeep(p: PersonPass, s: Someone, answered: () => void = () => {}): Promise<string | undefined> {
+export async function completeAndKeep(p: PersonPass, s: Someone, answered: () => void = () => {}): Promise<string | undefined> {
+  const completed = await completeInSequence(p.sources, { identity: s.found, want: p.want }, p.deps.identity, p.ctx);
+  return keepFromSequence(p, s, completed, answered);
+}
+
+/** Steps 5 and 6 once a completion has answered: the person pass, and recording. */
+export async function keepFromSequence(
+  p: PersonPass,
+  s: Someone,
+  completed: Awaited<ReturnType<typeof completeInSequence>>,
+  answered: () => void = () => {},
+): Promise<string | undefined> {
   const { company, found, subject } = s;
   const shown = s.display ? { display: s.display } : {};
-  const completed = await completeInSequence(p.sources, { identity: found, want: p.want }, p.deps.identity, p.ctx);
   // Asked: a step was recorded, or a source failed. A person who already
   // had every key wanted was asked of nobody, and cost nothing.
   if (completed.steps.length > 0 || !completed.ok) p.report.completions++;
@@ -583,7 +594,7 @@ async function completeAndKeep(p: PersonPass, s: Someone, answered: () => void =
 }
 
 /** Closes the run with the report's outcome and counts (0091); says so when it cannot. */
-async function close(open: OpenRun, deps: SourceDeps, report: SourceReport): Promise<SourceReport> {
+export async function close(open: OpenRun, deps: SourceDeps, report: SourceReport): Promise<SourceReport> {
   try {
     const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
     await open.finish(
@@ -599,7 +610,7 @@ async function close(open: OpenRun, deps: SourceDeps, report: SourceReport): Pro
 }
 
 /** A fault, not a stop: the run is closed as failed, with what was true when it fell, and the fault goes on. */
-async function fell(open: OpenRun, deps: SourceDeps, report: SourceReport, thrown: unknown): Promise<never> {
+export async function fell(open: OpenRun, deps: SourceDeps, report: SourceReport, thrown: unknown): Promise<never> {
   const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
   await open
     .finish({
@@ -824,7 +835,7 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
         await dropWorkingSet(deps.db, find.key);
         report.workingSet = undefined;
         throw new Refused(
-          `${made.included} members of working set ${find.key} would be included and still to complete, more than the host ceiling of ${ceiling} completions; the set was not kept. A surface cannot complete this find; from a terminal, --complete with --max-people at least ${made.included}, or find fewer`,
+          `${made.included} members of working set ${find.key} would be included and still to complete, more than the host ceiling of ${ceiling} completions; the set was not kept. A surface cannot submit this find; from a terminal, --submit with --max-people at least ${made.included}, or find fewer`,
         );
       }
     }
@@ -862,132 +873,13 @@ export interface CompleteRequest {
 }
 
 /**
- * Completes a working set (decision 0100): steps 4 to 6 for each member
- * still included and answered for by no completion yet. Not the company
- * pass, not the cursor, not the target list's candidates: what was examined
- * was examined by the find. Protection is read fresh, and each member's
- * company and address are checked against it before anything is paid. A
- * live completion marks each member it answered for, with the person it
- * recorded when it kept one; a dry one marks nothing and records nobody.
+ * Completing a working set waits no more (0101). Submit, then collect.
  */
-export async function completeWorkingSet(deps: SourceDeps, request: CompleteRequest): Promise<SourceReport> {
-  const now = deps.now ?? (() => new Date());
-  const targets = deps.registry.get(SOURCING_CONTRACTS.targetList) as TargetList | undefined;
-  const crm = deps.registry.get(SOURCING_CONTRACTS.crm) as Crm | undefined;
-  const sources = deps.registry.sequence<Enrichment>(SOURCING_CONTRACTS.enrichment);
-  if (!targets) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.targetList}": protection is read from it`);
-  if (!crm) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.crm}": the CRM is an exclusion source, and completing without it would keep people it knows`);
-  if (sources.length === 0) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.enrichment}"`);
-  if (!Number.isInteger(request.maxPeople) || request.maxPeople < 1) throw new Error("maxPeople must be a positive whole number: there is no default number of paid lookups");
-  if (request.want.length === 0) throw new Error("want must name at least one key kind a kept person must have");
-  if (!(request.protectedMaxAgeMinutes > 0)) throw new Error("protectedMaxAgeMinutes must be a positive number of minutes");
-  const key = request.key.trim();
-  const set = await readWorkingSet(deps.db, key);
-  if (!set) throw new Refused(`no working set ${key} is on record`);
-  const pending = await toComplete(deps.db, set.id);
-  if (pending.length === 0) throw new Refused(`no member of working set ${key} is included and still to complete`);
-  if (pending.length > request.maxPeople) {
-    throw new Refused(`${pending.length} members of working set ${key} are included and still to complete, more than the ${request.maxPeople} this completion may pay for; nothing was completed`);
-  }
-
-  const open: OpenRun = await openRun(deps.db, {
-    processKey: "acquisition.working_set.complete",
-    trigger: request.trigger,
-    actor: request.actor,
-    ...(request.actorLabel ? { actorLabel: request.actorLabel } : {}),
-    dryRun: request.dryRun,
-  });
-  const ctx: CallContext = open.context;
-  const report = emptyReport(open.id, request.dryRun);
-  const note = noter(deps.db, open.id, report);
-  let hitsOf: Protection["hits"] | undefined;
-  const allCosts: { provider: string; cost: Cost }[] = [];
-  const excludedCosts: { provider: string; cost: Cost }[] = [];
-  let completed = 0;
-  const answeredFor = async (memberId: string, personId?: string) => {
-    if (request.dryRun) return;
-    await deps.db
-      .update(workingSetMember)
-      .set({
-        completedRunId: open.id,
-        ...(personId ? { personId } : {}),
-        actorType: request.actor.type,
-        actorId: request.actor.id ?? null,
-        runId: open.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(workingSetMember.id, memberId));
-    completed++;
-  };
-
-  try {
-    const protection = await protectionFor(deps, targets, request.protectedMaxAgeMinutes, now, report, ctx);
-    hitsOf = protection.hits;
-    const pass: PersonPass = { deps, ctx, want: request.want, dryRun: request.dryRun, sources, crm, protection, report, note, allCosts, excludedCosts };
-    const companyRows = new Map<string, Someone["companyRow"]>();
-    for (const m of pending) {
-      const company = { ...(m.company as Omit<TargetCompany, "attributes">), attributes: {} } as TargetCompany;
-      const display = m.display ?? undefined;
-      if (!m.person) {
-        await note({ pass: "person", outcome: "unreachable", company, detail: "erased since the find (decision 0049): nobody is left to complete" }, m.subject);
-        await answeredFor(m.memberId);
-        continue;
-      }
-      const found = normalizeIdentity(m.person, deps.identity);
-      const exclude = async (outcome: Outcome, detail: string) => {
-        report.avoidedBeforeCompletion++;
-        await note({ pass: "person", outcome, company, person: found, ...(display ? { display } : {}), detail }, m.subject);
-        await answeredFor(m.memberId);
-      };
-      report.peopleTaken++;
-      // Free, so asked before paying, against protection as it stands now.
-      // `standing`, not `verdict`: a member's company is not a candidate of
-      // this run, and must not swell what each entry excluded (0057).
-      const standing = protection.standing(company);
-      if (standing === "protected") {
-        await exclude("protected", "its company is protected now; not completed");
-        continue;
-      }
-      if (standing === "unreadable_key") {
-        await exclude("unreadable_key", `its company's domain is not a host that can be read: "${company.domain}"; not completed`);
-        continue;
-      }
-      if (protection.person(found)) {
-        await exclude("protected", "an address it already had is on a protected domain; not completed");
-        continue;
-      }
-      const host = hostOf(company.domain ?? "");
-      const attested = companyIdentityOf(company, host, deps.identity);
-      if (!host || "malformed" in attested) {
-        await exclude("unreachable", `the company's keys are not valid: ${"malformed" in attested ? attested.malformed : "no domain"}; not completed`);
-        continue;
-      }
-      const companyRow = companyRows.get(host) ?? {};
-      companyRows.set(host, companyRow);
-      let answered = false;
-      let personId: string | undefined;
-      try {
-        personId = await completeAndKeep(pass, { company, companyIdentity: attested.identity, found, display, subject: m.subject, companyRow }, () => (answered = true));
-      } finally {
-        // A stop after the completion answered still marks the member: it was paid for.
-        if (answered) await answeredFor(m.memberId, personId);
-      }
-    }
-    const members = await membersCount(deps.db, set.id);
-    report.workingSet = { key, ...members, completed };
-  } catch (thrown) {
-    if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);
-    report.stoppedBy = thrown.message;
-    report.status = report.looked.some((l) => l.outcome === "kept") ? "partial" : "failed";
-    report.workingSet = { key, ...(await membersCount(deps.db, set.id)), completed };
-  }
-  report.protectionHits = hitsOf?.() ?? [];
-  report.spent = total(allCosts);
-  report.spentOnExcludedPeople = total(excludedCosts);
-  return close(open, deps, report);
+export async function completeWorkingSet(_deps: SourceDeps, _request: CompleteRequest): Promise<SourceReport> {
+  throw new Refused("completing submits, then collects (0101): submit the set, then collect it");
 }
 
-async function membersCount(db: Database, workingSetId: string): Promise<{ included: number; setAside: number }> {
+export async function membersCount(db: Database, workingSetId: string): Promise<{ included: number; setAside: number }> {
   const rows = await db
     .select({ status: workingSetMember.status, n: sql<number>`count(*)::int` })
     .from(workingSetMember)

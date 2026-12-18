@@ -14,7 +14,7 @@
  */
 
 import type { AdapterFactory, CallResult } from "@werunfoundry/core/contracts/types";
-import type { Enrichment } from "@werunfoundry/relations/contracts/enrichment";
+import type { Completion, Enrichment } from "@werunfoundry/relations/contracts/enrichment";
 import type { PeopleSource } from "@werunfoundry/relations/contracts/people-source";
 
 import { loadData } from "./sandbox-store.ts";
@@ -25,6 +25,8 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options }) => {
     { kind: "email", value: p.email },
     { kind: "social_profile_id", network, value: p.profileId },
   ];
+  /** Answers submit already holds, keyed by the id collect later reads (0101). */
+  const held = new Map<string, Completion>();
 
   return {
     provider: "sandbox-enrichment",
@@ -59,6 +61,21 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options }) => {
       const asOf = new Date().toISOString();
       // What the record says, not what was asked (0022).
       return { ok: true, value: known ? { found: true, attested: { subject: "person", keys: keysOf(known) }, asOf } : { found: false, asOf } };
+    },
+
+    async submit(request, ctx) {
+      if (ctx.dryRun) return { ok: true, simulated: true, value: { jobId: "dry" } };
+      const answered = await this.complete(request, ctx);
+      if (!answered.ok) return answered;
+      const jobId = crypto.randomUUID();
+      held.set(jobId, answered.value);
+      return { ok: true, value: { jobId, ready: answered.value } };
+    },
+
+    async read(jobId) {
+      const ready = held.get(jobId);
+      if (!ready) return { ok: false, error: { code: "not_found", message: `no sandbox job ${jobId}`, retryable: false } };
+      return { ok: true, value: ready };
     },
   };
 };

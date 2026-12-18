@@ -77,7 +77,7 @@ import { createHash } from "node:crypto";
 import type { AdapterFactory, CallContext, CallError, CallResult } from "@werunfoundry/core/contracts/types";
 import type { Identity, IdentityKey } from "@werunfoundry/core/identity";
 
-import type { Completion, Enrichment, KeyStatus } from "@werunfoundry/relations/contracts/enrichment";
+import type { Completion, Enrichment, JobReading, KeyStatus, SubmittedJob } from "@werunfoundry/relations/contracts/enrichment";
 
 interface Email {
   email?: string;
@@ -225,6 +225,15 @@ const factory: AdapterFactory<Enrichment> = ({ options, env }) => {
     return { attested, said };
   }
 
+  const askedOf = ({ identity, want }: { identity: Identity; want?: string[] }) => {
+    if (identity.subject !== "person") return fail("invalid", "this adapter completes people only");
+    const handle = key(identity, "social_profile_handle");
+    if (!handle) return fail("invalid", `completing needs the person's ${network} profile handle: the provider is asked by profile URL, and only then returns the profile's id`);
+    const asked = [...new Set(want ?? [])].filter((k) => FIELDS[k] !== undefined);
+    if (asked.length === 0) return fail("invalid", `this adapter is asked for named kinds only, among ${Object.keys(FIELDS).join(", ")}; it was asked for ${want?.join(", ") || "nothing"}`);
+    return { ok: true as const, value: { handle, asked } };
+  };
+
   return {
     provider: "fullenrich",
     finds: ["email", "phone"],
@@ -236,29 +245,21 @@ const factory: AdapterFactory<Enrichment> = ({ options, env }) => {
       return r.value.status === 200 ? { ok: true, value: undefined } : { ok: false, error: errorFor(r.value.status, JSON.stringify(r.value.body ?? "")) };
     },
 
-    async complete({ identity, want }, ctx): Promise<CallResult<Completion>> {
-      if (identity.subject !== "person") return fail("invalid", "this adapter completes people only");
-      const handle = key(identity, "social_profile_handle");
-      if (!handle) return fail("invalid", `completing needs the person's ${network} profile handle: the provider is asked by profile URL, and only then returns the profile's id`);
-      // A paid source is asked for named kinds only. Absent `want` would mean
-      // "everything", and everything includes a phone at ten times the price.
-      const asked = [...new Set(want ?? [])].filter((k) => FIELDS[k] !== undefined);
-      if (asked.length === 0) return fail("invalid", `this adapter is asked for named kinds only, among ${Object.keys(FIELDS).join(", ")}; it was asked for ${want?.join(", ") || "nothing"}`);
-
+    async submit({ identity, want }, ctx): Promise<CallResult<SubmittedJob>> {
+      const ready = askedOf({ identity, want });
+      if (!ready.ok) return ready;
+      const { handle, asked } = ready.value;
       const digest = createHash("sha256").update([handle, ...asked.sort()].join("\n")).digest("hex").slice(0, 12);
       const name = `${prefix} ${ctx.runId} ${digest}`;
       const body = {
         name,
         data: [{ linkedin_url: `https://www.linkedin.com/in/${encodeURIComponent(handle)}/`, enrich_fields: asked.map((k) => FIELDS[k]) }],
       };
-      // A dry run stops here: everything the submission needs was checked,
-      // and the submission itself is a write.
-      if (ctx.dryRun) return { ok: true, simulated: true, value: { found: false, asOf: new Date().toISOString() } };
+      if (ctx.dryRun) return { ok: true, simulated: true, value: { jobId: "dry" } };
 
       const submitted = await call<{ enrichment_id?: string }>("POST", "/contact/enrich/bulk", ctx, body);
       if (!submitted.ok) {
         const e = submitted.error;
-        // No answer to a POST is not "not submitted": the job may exist.
         if (e.code === "unavailable") {
           return fail("unavailable", `${e.message} — the submission may have been accepted without its id coming back; look for the job named "${name}" by hand; it is not submitted again`, false);
         }
@@ -266,37 +267,53 @@ const factory: AdapterFactory<Enrichment> = ({ options, env }) => {
       }
       const id = submitted.value.body?.enrichment_id;
       if (!id) return fail("unknown", `the submission was accepted without a job id; look for the job named "${name}" by hand; it is not submitted again`, false);
-      const job = { id, name };
+      return { ok: true, value: { jobId: id } };
+    },
 
+    async read(jobId, { want }, ctx): Promise<CallResult<JobReading>> {
+      const asked = [...new Set(want ?? [])].filter((k) => FIELDS[k] !== undefined);
+      const job = { id: jobId, name: jobId };
+      const r = await call<Job & { code?: string; message?: string }>("GET", `/contact/enrich/bulk/${encodeURIComponent(jobId)}`, ctx);
+      if (!r.ok) return afterSubmit(job, r.error.code, `the job could not be read (${r.error.message})`, r.error.providerCode);
+      const read402 = r.value.status === 402;
+      const b = r.value.body;
+      if (r.value.status === 400 && b?.code !== "error.enrichment.in_progress") {
+        return afterSubmit(job, "invalid", `the job was refused when read: ${b?.message ?? "no message"}`, b?.code);
+      }
+      const status = r.value.status === 400 ? "IN_PROGRESS" : (b?.status ?? "UNKNOWN");
+      if (read402 || status === "CREDITS_INSUFFICIENT") return afterSubmit(job, "unauthorized", "the workspace ran out of credits during the job", "CREDITS_INSUFFICIENT");
+      if (status === "FINISHED") {
+        const cost = typeof b?.cost?.credits === "number" ? { cost: { amount: b.cost.credits, unit: "credits" } } : {};
+        const records = b?.data ?? [];
+        if (records.length !== 1) return afterSubmit(job, "unknown", `the job finished with ${records.length} records for one person`);
+        const { attested, said } = read(records[0], asked);
+        const asOf = new Date().toISOString();
+        if (attested.length === 0) return { ok: true, value: { found: false, asOf, ...cost } };
+        return { ok: true, value: { found: true, attested: { subject: "person", keys: attested }, asOf, ...(said.length ? { said } : {}), ...cost } };
+      }
+      if (status === "CANCELED" || status === "RATE_LIMIT" || status === "UNKNOWN") {
+        return afterSubmit(job, status === "RATE_LIMIT" ? "rate_limited" : "unavailable", `the job ended as ${status}`, status);
+      }
+      return { ok: true, value: { pending: true } };
+    },
+
+    async complete(request, ctx): Promise<CallResult<Completion>> {
+      const submitted = await this.submit(request, ctx);
+      if (!submitted.ok) return submitted;
+      if (submitted.simulated) return { ok: true, simulated: true, value: { found: false, asOf: new Date().toISOString() } };
+      const ready = askedOf(request);
+      const asked = ready.ok ? ready.value.asked : [];
+      const handle = ready.ok ? ready.value.handle : "";
+      const digest = createHash("sha256").update([handle, ...asked.sort()].join("\n")).digest("hex").slice(0, 12);
+      const job = { id: submitted.value.jobId, name: `${prefix} ${ctx.runId} ${digest}` };
       const deadline = Date.now() + waitMs;
       for (;;) {
-        const r = await call<Job & { code?: string; message?: string }>("GET", `/contact/enrich/bulk/${encodeURIComponent(id)}`, ctx);
-        if (!r.ok) return afterSubmit(job, r.error.code, `the job could not be read (${r.error.message})`, r.error.providerCode);
-        const read402 = r.value.status === 402;
-        const b = r.value.body;
-        if (r.value.status === 400 && b?.code !== "error.enrichment.in_progress") {
-          return afterSubmit(job, "invalid", `the job was refused when read: ${b?.message ?? "no message"}`, b?.code);
-        }
-        const status = r.value.status === 400 ? "IN_PROGRESS" : (b?.status ?? "UNKNOWN");
-        if (read402 || status === "CREDITS_INSUFFICIENT") return afterSubmit(job, "unauthorized", "the workspace ran out of credits during the job", "CREDITS_INSUFFICIENT");
-        if (status === "FINISHED") {
-          const cost = typeof b?.cost?.credits === "number" ? { cost: { amount: b.cost.credits, unit: "credits" } } : {};
-          const records = b?.data ?? [];
-          if (records.length !== 1) return afterSubmit(job, "unknown", `the job finished with ${records.length} records for one person`);
-          const { attested, said } = read(records[0], asked);
-          const asOf = new Date().toISOString();
-          // Found means the provider identified the person: their profile, or
-          // a key asked for. An answer with neither is "looked, found nothing".
-          if (attested.length === 0) return { ok: true, value: { found: false, asOf, ...cost } };
-          return { ok: true, value: { found: true, attested: { subject: "person", keys: attested }, asOf, ...(said.length ? { said } : {}), ...cost } };
-        }
-        if (status === "CANCELED" || status === "RATE_LIMIT" || status === "UNKNOWN") {
-          return afterSubmit(job, status === "RATE_LIMIT" ? "rate_limited" : "unavailable", `the job ended as ${status}`, status);
-        }
-        // CREATED, IN_PROGRESS: still running.
+        const reading = await this.read(submitted.value.jobId, request, ctx);
+        if (!reading.ok) return reading;
+        if (!("pending" in reading.value)) return { ok: true, value: reading.value };
         if (ctx.signal?.aborted) return afterSubmit(job, "unavailable", "cancelled while the job ran");
         if (Date.now() + pollMs > deadline) {
-          return afterSubmit(job, "unavailable", `could not tell: the job was still running after ${waitMs} ms`, status);
+          return afterSubmit(job, "unavailable", `could not tell: the job was still running after ${waitMs} ms`);
         }
         await wait(pollMs, ctx.signal);
       }

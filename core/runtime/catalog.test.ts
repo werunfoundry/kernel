@@ -113,8 +113,8 @@ describe("catalog guard", { skip: base ? false : "TEST_DATABASE_URL is not set" 
     const root = instanceRoot();
     await withDb(async (client, db) => {
       // Through the latest core tag — a new migration must update this string.
-      await applyCoreThrough("0006_melodic_mach_iv", client);
-      await recordHashes(client, "0006_melodic_mach_iv");
+      await applyCoreThrough("0007_run_abandoned", client);
+      await recordHashes(client, "0007_run_abandoned");
       const result = await checkCatalog(db, { root, layers: ["core"] });
       assert.equal(result.ok, true, result.ok ? "" : result.message);
     });
@@ -134,17 +134,18 @@ describe("catalog guard", { skip: base ? false : "TEST_DATABASE_URL is not set" 
     });
   });
 
-  it("refuses when the bookkeeping claims 0005 ran but the enum has no surface", async () => {
+  it("refuses when the bookkeeping claims 0007 ran but the enum has no abandoned", async () => {
     await reset();
     const root = instanceRoot();
     await withDb(async (client, db) => {
-      // SQL only through 0004: trigger_kind has no `surface`. Bookkeeping lies
+      // SQL only through 0006: run_status has no `abandoned`. Bookkeeping lies
       // that every later hash is present — the row-count / hash trap — so the
-      // enum check is what fires, not a pending 0006.
-      await applyCoreThrough("0004_common_gladiator", client);
-      await recordHashes(client, "0004_common_gladiator");
+      // enum check is what fires, not a pending 0007. The value is not usable
+      // in the transaction that adds it (0101): migrate, then deploy.
+      await applyCoreThrough("0006_melodic_mach_iv", client);
+      await recordHashes(client, "0006_melodic_mach_iv");
       for (const entry of journalHashes(coreFolder)) {
-        if (entry.tag <= "0004_common_gladiator") continue;
+        if (entry.tag <= "0006_melodic_mach_iv") continue;
         await client.query("insert into drizzle.__migrations_core (hash, created_at) values ($1, $2)", [
           entry.hash,
           entry.when,
@@ -154,7 +155,7 @@ describe("catalog guard", { skip: base ? false : "TEST_DATABASE_URL is not set" 
       const result = await checkCatalog(db, { root, layers: ["core"] });
       assert.equal(result.ok, false);
       if (result.ok) return;
-      assert.match(result.message, /enum core\.trigger_kind does not know "surface"/);
+      assert.match(result.message, /enum core\.run_status does not know "abandoned"/);
       assert.match(result.message, /kernel-migrate on DIRECT_URL, then deploy/);
     });
   });

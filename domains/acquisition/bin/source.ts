@@ -17,16 +17,22 @@
  *   --scheduled           record the run as the schedule's (`cron` / `system`);
  *                         without it, `cli` / `human` (decision 0089)
  *
- * A find, then its completion (decision 0100):
+ * A find, then its completion (decisions 0100, 0101):
  *
  *   --find <set>          stop after the free exclusions: pay for nothing, and,
  *                         live, make working set <set> of everyone found
  *   --description "<what>"        what the set is for
  *   --title-contains <text>       a predicate applied at the door: who does
  *   --company-domain-is <domain>  not meet it is in the set, set aside
- *   --complete <set>      complete the set's members still included and not
- *                         yet completed; --max-age and --max-people as above,
- *                         and more members than --max-people refuses it whole
+ *   --submit <set>        post one job per member still to ask, write the
+ *                         ledger, return how many remain; a second call sees
+ *                         only members with no identifier (0101)
+ *   --collect <set>       read each recorded job and write what came back;
+ *                         spends nothing
+ *   --complete <set>      refused: completing submits, then collects (0101)
+ *   --adopt <set>         a person gives a job id for one member:
+ *                         --member <id> --job <id>
+ *   --abandon <run>       close a run the host left running, with --reason
  *
  * Exits 0 when the run succeeded, 1 otherwise.
  */
@@ -37,8 +43,9 @@ import { join } from "node:path";
 import { boot } from "@werunfoundry/core/runtime/boot";
 import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
+import { abandonOrphanRun, adoptWorkingSetJob, collectWorkingSet, submitWorkingSet } from "../runtime/complete.js";
 import type { Looked, SourceReport } from "../runtime/source.js";
-import { completeWorkingSet, source } from "../runtime/source.js";
+import { source } from "../runtime/source.js";
 import { Refused } from "../runtime/working-set.js";
 
 const args = process.argv.slice(2);
@@ -61,9 +68,10 @@ async function main(): Promise<number> {
   const envFile = join(root, ".env");
   if (existsSync(envFile)) process.loadEnvFile(envFile);
 
+  const abandonId = value("abandon");
   const maxAge = Number(value("max-age"));
   const maxPeople = Number(value("max-people"));
-  if (!(maxAge > 0) || !(Number.isInteger(maxPeople) && maxPeople > 0)) {
+  if (!abandonId && (!(maxAge > 0) || !(Number.isInteger(maxPeople) && maxPeople > 0))) {
     console.log("source: --max-age (minutes) and --max-people are required: there is no default age for protection, nor a default number of paid lookups.");
     return 1;
   }
@@ -93,8 +101,16 @@ async function main(): Promise<number> {
     const perCompany = Number(value("per-company"));
     const findKey = value("find");
     const completeKey = value("complete");
-    if (findKey && completeKey) {
-      console.log("source: --find and --complete are two runs: find first, then complete what was kept in the set.");
+    const submitKey = value("submit");
+    const collectKey = value("collect");
+    const adoptKey = value("adopt");
+    const acts = [findKey, completeKey, submitKey, collectKey, adoptKey, abandonId].filter(Boolean);
+    if (acts.length > 1) {
+      console.log("source: --find, --submit, --collect, --adopt, --abandon and --complete are separate acts: one at a time.");
+      return 1;
+    }
+    if (completeKey) {
+      console.log("source: completing submits, then collects (0101): --submit the set, then --collect it.");
       return 1;
     }
     const predicate = {
@@ -115,11 +131,48 @@ async function main(): Promise<number> {
       trigger: flag("scheduled") ? ("cron" as const) : ("cli" as const),
       actor: { type: flag("scheduled") ? ("system" as const) : ("human" as const) },
     };
+    if (abandonId) {
+      try {
+        await abandonOrphanRun(connection.db, { runId: abandonId, reason: value("reason") ?? "", actor: { type: "human" } });
+        console.log(`source: run ${abandonId} abandoned.`);
+        return 0;
+      } catch (error) {
+        if (error instanceof Refused) {
+          console.log(`source: ${error.message}.`);
+          return 1;
+        }
+        throw error;
+      }
+    }
+    if (adoptKey) {
+      const memberId = value("member");
+      const jobId = value("job");
+      if (!memberId || !jobId) {
+        console.log("source: --adopt names --member and --job: a person gives a job id for one member.");
+        return 1;
+      }
+      try {
+        const adopted = await adoptWorkingSetJob(
+          { db: connection.db },
+          { key: adoptKey, memberId, jobId, trigger: "cli", actor: { type: "human" } },
+        );
+        console.log(`source: job ${jobId} adopted for member ${memberId}; run ${adopted.runId}. Collect it.`);
+        return 0;
+      } catch (error) {
+        if (error instanceof Refused) {
+          console.log(`source: ${error.message}.`);
+          return 1;
+        }
+        throw error;
+      }
+    }
     let report: SourceReport;
     try {
-      report = completeKey
-        ? await completeWorkingSet(deps, { ...common, key: completeKey })
-        : await source(deps, {
+      report = submitKey
+        ? await submitWorkingSet(deps, { ...common, key: submitKey })
+        : collectKey
+          ? await collectWorkingSet(deps, { ...common, key: collectKey })
+          : await source(deps, {
             ...common,
             ...(typeof hostCeiling === "number" ? { completeCeiling: hostCeiling } : {}),
             ...(limit > 0 ? { query: { limit } } : {}),
@@ -172,9 +225,10 @@ async function main(): Promise<number> {
         for (const u of p.uncovered) console.log(`      - ${u.customerId}${u.name ? ` (${u.name})` : ""}: ${u.rows} row${u.rows === 1 ? "" : "s"}, no key`);
       }
     }
-    // A completion runs no company pass: the find examined the companies (0100).
-    if (completeKey) {
-      console.log(`  working set ${completeKey}: members taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+    const setKey = submitKey ?? collectKey;
+    // A submit or a collect runs no company pass: the find examined the companies (0100, 0101).
+    if (setKey) {
+      console.log(`  working set ${setKey}: members taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
     } else {
       console.log(`  candidates: ${report.candidates}`);
       const c = report.companyPass;
@@ -208,14 +262,16 @@ async function main(): Promise<number> {
       const w = report.workingSet;
       console.log(w ? `  working set ${w.key}: ${w.included} included, ${w.setAside} set aside` : "  dry run — no working set was made");
       if (typeof hostCeiling === "number") {
-        console.log(`  host completeCeiling: ${hostCeiling}${w && w.included > hostCeiling ? " — more included than the ceiling; a surface cannot complete this set" : ""}`);
+        console.log(`  host completeCeiling: ${hostCeiling}${w && w.included > hostCeiling ? " — more included than the ceiling; a surface cannot submit this set" : ""}`);
       }
     } else {
       console.log(`  ${report.dryRun ? "would keep" : "kept"}: ${kept.length}`);
     }
-    if (completeKey && report.workingSet) {
+    if (setKey && report.workingSet) {
       const w = report.workingSet;
       console.log(`  working set ${w.key}: ${w.completed ?? 0} answered for by this run; ${w.included} included, ${w.setAside} set aside`);
+      if (typeof w.remainingToSubmit === "number") console.log(`  still to submit: ${w.remainingToSubmit}`);
+      if (typeof w.pendingCollect === "number") console.log(`  waiting to be collected: ${w.pendingCollect}`);
     }
     if (peopleDetail) {
       for (const l of kept) {

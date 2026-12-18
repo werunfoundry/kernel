@@ -28,7 +28,7 @@ export type Database = PgDatabase<PgQueryResultHKT, any, any>;
 
 export type Trigger = "webhook" | "cron" | "cli" | "manual" | "surface";
 export type ActorKind = "human" | "agent" | "system";
-export type Outcome = "succeeded" | "partial" | "failed" | "cancelled";
+export type Outcome = "succeeded" | "partial" | "failed" | "cancelled" | "abandoned";
 
 export interface OpenRunInput {
   /** What is running, stable across runs: the index on `run` serves it. */
@@ -180,4 +180,22 @@ export async function withRun<T>(
     });
     throw thrown;
   }
+}
+
+/**
+ * Closes a run the host left `running` (0101). A person's act: nobody will
+ * finish that run. `cancelled` is the abort of a caller who asked to stop;
+ * here nobody stopped anything. The reason is kept on the row.
+ */
+export async function abandonRun(db: Database, input: { runId: string; reason: string }): Promise<void> {
+  const reason = input.reason.trim();
+  if (!/\p{L}/u.test(reason)) throw new Error("abandoning a run needs a reason, in words");
+  const rows = await db.select({ id: runTable.id, status: runTable.status }).from(runTable).where(eq(runTable.id, input.runId));
+  const row = rows[0];
+  if (!row) throw new Error(`no run ${input.runId} is on record`);
+  if (row.status !== "running") throw new Error(`run ${input.runId} is ${row.status}, not running: only a run nobody finished is abandoned`);
+  await db
+    .update(runTable)
+    .set({ status: "abandoned", finishedAt: new Date(), error: reason.slice(0, 500) })
+    .where(eq(runTable.id, input.runId));
 }

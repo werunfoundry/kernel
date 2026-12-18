@@ -11,7 +11,7 @@ import type { CallContext, CallResult } from "@werunfoundry/core/contracts/types
 import type { Identity } from "@werunfoundry/core/identity";
 import { identityVocabulary } from "@werunfoundry/core/identity";
 
-import type { Completion, Enrichment, EnrichmentSource } from "./enrichment.js";
+import type { Completion, Enrichment, EnrichmentSource, JobReading, SubmittedJob } from "./enrichment.js";
 import { acceptCompletion, completeInSequence } from "./enrichment.js";
 
 const vocabulary = identityVocabulary(
@@ -113,6 +113,12 @@ describe("completing through a sequence of sources", () => {
       async complete({ want }) {
         asked.push([...(want ?? [])]);
         return answer;
+      },
+      async submit() {
+        return { ok: true, value: { jobId: "job" } satisfies SubmittedJob };
+      },
+      async read() {
+        return answer.ok ? { ok: true, value: answer.value as JobReading } : answer;
       },
     };
     return { asked, entry: { adapter, provider, finds } satisfies EnrichmentSource };

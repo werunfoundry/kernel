@@ -26,12 +26,14 @@ import { loadDomain } from "@werunfoundry/core/manifest/load";
 import { fingerprinter, fingerprintOf, generateSecret } from "@werunfoundry/core/runtime/fingerprint";
 import type { Registry } from "@werunfoundry/core/runtime/resolve";
 import type { Database } from "@werunfoundry/core/runtime/run";
+import { openRun } from "@werunfoundry/core/runtime/run";
 import type { Crm } from "@werunfoundry/relations/contracts/crm";
 import type { Completion, Enrichment } from "@werunfoundry/relations/contracts/enrichment";
 import type { PeopleSource } from "@werunfoundry/relations/contracts/people-source";
 
 import type { ProtectedAccount, TargetCompany, TargetList } from "../contracts/target-list.js";
 import type { CompleteRequest, SourceRequest } from "./source.js";
+import { abandonOrphanRun, adoptWorkingSetJob, collectWorkingSet, submitWorkingSet } from "./complete.js";
 import { addressesElsewhere, companiesWanted, completeWorkingSet, source, sourcingRunSummary } from "./source.js";
 import { applyPredicate, constituteFromWorkingSet, listWorkingSets, Refused, setAside } from "./working-set.js";
 
@@ -104,6 +106,15 @@ const world = {
   downFor: new Set<string>(),
   searched: [] as string[],
   completed: [] as string[],
+  /** Answers submit already holds, keyed by the id collect later reads (0101). */
+  jobs: new Map<string, Completion>(),
+  /** When set, a submit is accepted without returning a job id. */
+  submitWithoutId: false,
+  /** Handles whose job is still pending when collected. */
+  pending: new Set<string>(),
+  jobSeq: 0,
+  /** When true, submit returns an id and no ready answer: collect reads. */
+  async: false,
   crmCalls: 0,
   /** When set, the CRM answers for many domains at once, and records each batch asked. */
   crmBatched: false,
@@ -167,6 +178,28 @@ const enrichment: Enrichment = {
       said: [{ key: { kind: "email", value: someone.email }, status: someone.email.startsWith("any") ? "CATCH_ALL" : "DELIVERABLE" }],
       cost: { amount: 1, unit: "credits" },
     });
+  },
+  async submit(request, ctx) {
+    if (ctx.dryRun) return { ok: true, simulated: true, value: { jobId: "dry" } };
+    const answered = await this.complete(request, ctx);
+    if (!answered.ok) return answered;
+    if (world.submitWithoutId) return { ok: true, value: { jobId: "" } };
+    const handle = request.identity.keys.find((k) => k.kind === "social_profile_handle")?.value ?? "";
+    const jobId = `job-${++world.jobSeq}-${handle}`;
+    world.jobs.set(jobId, answered.value);
+    // A synchronous source already holds the answer; an asynchronous one
+    // leaves collect to read it. Tests of a pending job set `world.async`.
+    return { ok: true, value: world.async ? { jobId } : { jobId, ready: answered.value } };
+  },
+  async read(jobId, request) {
+    const handle = request.identity.keys.find((k) => k.kind === "social_profile_handle")?.value ?? "";
+    if (world.pending.has(handle)) return { ok: true, value: { pending: true } };
+    if (world.downFor.has(handle)) {
+      return { ok: false, error: { code: "unavailable", message: `job ${jobId} could not be read`, retryable: false } };
+    }
+    const ready = world.jobs.get(jobId);
+    if (!ready) return { ok: false, error: { code: "not_found", message: `no job ${jobId}`, retryable: false } };
+    return { ok: true, value: ready };
   },
 };
 
@@ -273,6 +306,11 @@ beforeEach(async () => {
   world.downFor = new Set();
   world.searched = [];
   world.completed = [];
+  world.jobs = new Map();
+  world.submitWithoutId = false;
+  world.pending = new Set();
+  world.jobSeq = 0;
+  world.async = false;
   world.crmCalls = 0;
   world.crmBatched = false;
   world.crmBatches = [];
@@ -774,11 +812,24 @@ describe("a kept person is at the company that was targeted (decision 0045)", { 
 /* -------------------------------------------------------------------------- */
 
 describe("the working set: find, then complete (decision 0100)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
-  const complete = (over: Partial<CompleteRequest> = {}) =>
-    completeWorkingSet(
-      { db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW },
-      { key: "q3", maxPeople: 10, want: ["email"], protectedMaxAgeMinutes: 60, dryRun: false, trigger: "cli", actor: { type: "human", id: "an operator" }, ...over },
-    );
+  const deps = () => ({ db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW });
+  const req = (over: Partial<CompleteRequest> = {}): CompleteRequest => ({
+    key: "q3",
+    maxPeople: 10,
+    want: ["email"],
+    protectedMaxAgeMinutes: 60,
+    dryRun: false,
+    trigger: "cli",
+    actor: { type: "human", id: "an operator" },
+    ...over,
+  });
+  const complete = async (over: Partial<CompleteRequest> = {}) => {
+    const r = req(over);
+    const submitted = await submitWorkingSet(deps(), r);
+    if (r.dryRun) return submitted;
+    const waiting = Number((await client.query("select count(*) from acquisition.working_set_job where job_id is not null and collected_run_id is null")).rows[0].count);
+    return waiting > 0 ? collectWorkingSet(deps(), r) : submitted;
+  };
   const members = async (key = "q3") =>
     (
       await client.query(
@@ -948,8 +999,8 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
       (await members()).map((m) => [m.person_id, m.completed_run_id]),
       ids.map((p) => [p.id, r.runId]),
     );
-    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2 });
-    assert.equal((await client.query("select process_key from core.run where id = $1", [r.runId])).rows[0].process_key, "acquisition.working_set.complete");
+    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2, remainingToSubmit: 0, pendingCollect: 0 });
+    assert.equal((await client.query("select process_key from core.run where id = $1", [r.runId])).rows[0].process_key, "acquisition.working_set.collect");
   });
 
   it("completes only members still included and not yet completed: never twice, never one set aside", async () => {
@@ -958,15 +1009,15 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
     await setAside(db, { key: "q3", memberIds: [bo!.id], reason: "not this quarter", by: "an operator", trigger: "cli" });
     await complete();
     assert.deepEqual(world.completed, ["ada"]);
-    await assert.rejects(complete(), (e: Error) => e instanceof Refused && /no member of working set q3 is included and still to complete/.test(e.message));
+    await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no member of working set q3 is left to submit/.test(e.message));
     assert.deepEqual(world.completed, ["ada"], "a member was paid for twice");
   });
 
   it("refuses the completion whole when more members are to complete than it may pay for, before a run is opened", async () => {
     await run({ find: { key: "q3" } });
-    await assert.rejects(complete({ maxPeople: 1 }), (e: Error) => e instanceof Refused && /2 members of working set q3 are included and still to complete, more than the 1/.test(e.message));
+    await assert.rejects(submitWorkingSet(deps(), req({ maxPeople: 1 })), (e: Error) => e instanceof Refused && /2 members of working set q3 are left to submit, more than the 1/.test(e.message));
     assert.deepEqual(world.completed, []);
-    assert.equal(await runsOf("acquisition.working_set.complete"), 0);
+    assert.equal(await runsOf("acquisition.working_set.submit"), 0);
   });
 
   it("reads protection as it stands now, and pays for no member whose company became protected", async () => {
@@ -985,15 +1036,17 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
     ]);
   });
 
-  it("leaves a member the provider stopped on to complete again, and marks the one it answered for", async () => {
+  it("does not POST again a member whose submit the provider stopped on", async () => {
     await run({ find: { key: "q3" } });
     world.completionError = "unavailable";
-    const r = await complete();
+    const r = await submitWorkingSet(deps(), req());
     assert.equal(r.status, "failed");
+    assert.equal(r.workingSet?.remainingToSubmit, 1, "a timeout must say how many members are still left to submit");
     assert.deepEqual((await members()).map((m) => m.completed_run_id), [null, null]);
     world.completionError = undefined;
-    await complete();
-    assert.deepEqual(world.completed, ["ada", "ada", "bo"]);
+    await submitWorkingSet(deps(), req());
+    assert.deepEqual(world.completed, ["ada", "bo"], "a POST that returned no id was submitted again");
+    assert.equal(world.completed.filter((h) => h === "ada").length, 1);
   });
 
   it("marks nothing and records nobody on a dry completion", async () => {
@@ -1005,12 +1058,169 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
   });
 });
 
+describe("submit, then collect (decision 0101)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  const deps = () => ({ db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW });
+  const req = (over: Partial<CompleteRequest> = {}): CompleteRequest => ({
+    key: "q3",
+    maxPeople: 10,
+    want: ["email"],
+    protectedMaxAgeMinutes: 60,
+    dryRun: false,
+    trigger: "cli",
+    actor: { type: "human", id: "an operator" },
+    ...over,
+  });
+  const members = async () =>
+    (
+      await client.query(
+        `select m.id, r.display->>'fullName' as name from acquisition.working_set_member m
+           join acquisition.sourcing_result r on r.id = m.sourcing_result_id
+           join acquisition.working_set s on s.id = m.working_set_id
+          where s.key = 'q3' order by r.created_at, r.id`,
+      )
+    ).rows as { id: string; name: string }[];
+
+  beforeEach(() => {
+    world.people = new Map([
+      [
+        "open.example.com",
+        [
+          { id: "101", handle: "ada", name: "Ada", title: "Head of Sales", email: "ada@open.example.com" },
+          { id: "102", handle: "bo", name: "Bo", title: "Engineer", email: "bo@open.example.com" },
+        ],
+      ],
+    ]);
+  });
+
+  it("writes the ledger and commits it before the POST", async () => {
+    await run({ find: { key: "q3" } });
+    const url = new URL(base!);
+    url.pathname = `/${database}`;
+    const other = new Client({ connectionString: url.toString() });
+    await other.connect();
+    const original = enrichment.submit.bind(enrichment);
+    enrichment.submit = async (request, ctx) => {
+      const rows = (await other.query("select job_id, id_missing from acquisition.working_set_job")).rows as { job_id: string | null }[];
+      assert.ok(rows.some((r) => r.job_id === null), "the POST ran before the ledger row was committed");
+      return original(request, ctx);
+    };
+    try {
+      await submitWorkingSet(deps(), req());
+    } finally {
+      enrichment.submit = original;
+      await other.end();
+    }
+  });
+
+  it("submit is idempotent, returns how many remain, and a second call does not POST again", async () => {
+    await run({ find: { key: "q3" } });
+    const first = await submitWorkingSet(deps(), req());
+    assert.equal(first.workingSet?.remainingToSubmit, 0);
+    assert.equal(first.workingSet?.pendingCollect, 2);
+    assert.deepEqual(world.completed, ["ada", "bo"]);
+    await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no member of working set q3 is left to submit/.test(e.message));
+    assert.deepEqual(world.completed, ["ada", "bo"], "a second submit POSTed again");
+    await collectWorkingSet(deps(), req());
+    assert.deepEqual(await recorded(), ["ada@open.example.com", "bo@open.example.com"]);
+  });
+
+  it("refuses a second spend while one is open, naming the run", async () => {
+    await run({ find: { key: "q3" } });
+    const open = await openRun(db, { processKey: "acquisition.working_set.submit", trigger: "cli", actor: { type: "human" }, dryRun: false });
+    const setId = (await client.query("select id from acquisition.working_set where key = 'q3'")).rows[0].id as string;
+    await client.query("insert into acquisition.working_set_spend (working_set_id, run_id) values ($1, $2)", [setId, open.id]);
+    await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && e.message.includes(open.id));
+    assert.deepEqual(world.completed, []);
+  });
+
+  it("a POST that returns no id is not submitted again", async () => {
+    await run({ find: { key: "q3" } });
+    world.submitWithoutId = true;
+    const r = await submitWorkingSet(deps(), req());
+    assert.equal(r.status, "failed");
+    assert.equal(r.workingSet?.remainingToSubmit, 1, "a POST that returned no id leaves the other members to submit");
+    world.submitWithoutId = false;
+    await submitWorkingSet(deps(), req());
+    assert.deepEqual(world.completed, ["ada", "bo"]);
+    assert.equal(world.completed.filter((h) => h === "ada").length, 1, "a POST that returned no id was submitted again");
+  });
+
+  it("collect GETs by the stored id, and a second collect does not read a job already collected", async () => {
+    await run({ find: { key: "q3" } });
+    world.async = true;
+    await submitWorkingSet(deps(), req());
+    const reads: string[] = [];
+    const original = enrichment.read.bind(enrichment);
+    enrichment.read = async (jobId, request, ctx) => {
+      reads.push(jobId);
+      return original(jobId, request, ctx);
+    };
+    try {
+      await collectWorkingSet(deps(), req());
+      assert.equal(reads.length, 2);
+      await assert.rejects(collectWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no job of working set q3 is waiting to be collected/.test(e.message));
+      assert.equal(reads.length, 2, "a job already collected was read again");
+    } finally {
+      enrichment.read = original;
+    }
+  });
+
+  it("a person adopts an orphan job; collect reads it; submit does not POST that member", async () => {
+    await run({ find: { key: "q3" } });
+    const [ada] = await members();
+    const jobId = "job-orphan-1";
+    world.jobs.set(jobId, {
+      found: true,
+      asOf: NOW.toISOString(),
+      attested: { subject: "person", keys: [{ kind: "social_profile_id", network: "net_a", value: "101" }, { kind: "email", value: "ada@open.example.com" }] },
+      cost: { amount: 1, unit: "credits" },
+    });
+    world.async = true;
+    await adoptWorkingSetJob({ db }, { key: "q3", memberId: ada!.id, jobId, trigger: "cli", actor: { type: "human", id: "an operator" } });
+    const submitted = await submitWorkingSet(deps(), req());
+    assert.deepEqual(world.completed, ["bo"], "submit POSTed a member whose job a person had adopted");
+    assert.equal(submitted.workingSet?.remainingToSubmit, 0);
+    await collectWorkingSet(deps(), req());
+    assert.deepEqual(await recorded(), ["ada@open.example.com", "bo@open.example.com"]);
+  });
+
+  it("abandoning marks the run abandoned, not cancelled, and releases the spend", async () => {
+    await run({ find: { key: "q3" } });
+    const open = await openRun(db, { processKey: "acquisition.working_set.submit", trigger: "cli", actor: { type: "human" }, dryRun: false });
+    const setId = (await client.query("select id from acquisition.working_set where key = 'q3'")).rows[0].id as string;
+    await client.query("insert into acquisition.working_set_spend (working_set_id, run_id) values ($1, $2)", [setId, open.id]);
+    await abandonOrphanRun(db, { runId: open.id, reason: "the host died during the wait", actor: { type: "human", id: "an operator" } });
+    const row = (await client.query("select status, error from core.run where id = $1", [open.id])).rows[0];
+    assert.equal(row.status, "abandoned");
+    assert.equal(row.error, "the host died during the wait");
+    assert.deepEqual((await client.query("select run_id from acquisition.working_set_spend")).rows, []);
+    await submitWorkingSet(deps(), req());
+    assert.deepEqual(world.completed, ["ada", "bo"]);
+  });
+
+  it("complete refuses: completing submits, then collects", async () => {
+    await run({ find: { key: "q3" } });
+    await assert.rejects(completeWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /completing submits, then collects/.test(e.message));
+  });
+});
+
 describe("a list from a working set (decision 0100)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
-  const complete = (over: Partial<CompleteRequest> = {}) =>
-    completeWorkingSet(
-      { db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW },
-      { key: "q3", maxPeople: 10, want: ["email"], protectedMaxAgeMinutes: 60, dryRun: false, trigger: "cli", actor: { type: "human", id: "an operator" }, ...over },
-    );
+  const deps = () => ({ db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW });
+  const req = (over: Partial<CompleteRequest> = {}): CompleteRequest => ({
+    key: "q3",
+    maxPeople: 10,
+    want: ["email"],
+    protectedMaxAgeMinutes: 60,
+    dryRun: false,
+    trigger: "cli",
+    actor: { type: "human", id: "an operator" },
+    ...over,
+  });
+  const complete = async (over: Partial<CompleteRequest> = {}) => {
+    const r = req(over);
+    await submitWorkingSet(deps(), r);
+    return collectWorkingSet(deps(), r);
+  };
   const memberIds = async () =>
     (await client.query("select m.id, m.sealed_in_list_id from acquisition.working_set_member m join acquisition.sourcing_result r on r.id = m.sourcing_result_id order by r.created_at, r.id")).rows as { id: string; sealed_in_list_id: string | null }[];
   const listOf = async (key: string) =>
@@ -1057,13 +1267,14 @@ describe("a list from a working set (decision 0100)", { skip: base ? false : "TE
     await run({ find: { key: "q3" } });
     const [, , cy] = await memberIds();
     await setAside(db, { key: "q3", memberIds: [cy!.id], reason: "an engineer, not a buyer", by: "an operator", trigger: "cli" });
-    // The provider is down for Bo: Ada alone is recorded, and sealed first.
-    world.downFor.add("bo");
-    assert.equal((await complete()).status, "partial");
+    // Bo's job is still pending: Ada alone is recorded, and sealed first.
+    world.async = true;
+    world.pending.add("bo");
+    assert.equal((await complete()).status, "succeeded");
     const first = await constituteFromWorkingSet(db, { key: "q3", listKey: "first", by: "an operator", trigger: "cli" });
     assert.equal(first.members, 1);
-    world.downFor.clear();
-    await complete();
+    world.pending.clear();
+    await collectWorkingSet(deps(), req());
     const second = await constituteFromWorkingSet(db, { key: "q3", listKey: "second", by: "an operator", trigger: "cli" });
     assert.equal(second.members, 1);
     assert.deepEqual((await listOf("first"))?.people, [await personId("ada@open.example.com")]);

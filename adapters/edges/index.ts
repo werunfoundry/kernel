@@ -123,6 +123,8 @@ function cursorOf(header: string | null): string | undefined {
 
 const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) => {
   const token = env.EDGES_API_KEY;
+  /** Answers submit already holds, keyed by the id collect later reads (0101). */
+  const held = new Map<string, Completion>();
   const base = String(options.baseUrl ?? "https://api.edges.run/v1").replace(/\/$/, "");
   const timeoutMs = typeof options.timeoutMs === "number" ? options.timeoutMs : 30_000;
   const network = String(options.network ?? "linkedin");
@@ -228,6 +230,21 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
       // so the id from the request is never copied in to stand for it.
       const attested = [...keysOf(r.value.body), { kind: "email", value: email }];
       return { ok: true, value: { found: true, attested: { subject: "person", keys: attested }, asOf } };
+    },
+
+    async submit(request, ctx) {
+      if (ctx.dryRun) return { ok: true, simulated: true, value: { jobId: "dry" } };
+      const answered = await this.complete(request, ctx);
+      if (!answered.ok) return answered;
+      const jobId = crypto.randomUUID();
+      held.set(jobId, answered.value);
+      return { ok: true, value: { jobId, ready: answered.value } };
+    },
+
+    async read(jobId) {
+      const ready = held.get(jobId);
+      if (!ready) return { ok: false, error: { code: "not_found", message: `no job ${jobId} is held; a synchronous answer is collected in the process that submitted it`, retryable: false } };
+      return { ok: true, value: ready };
     },
   };
 };

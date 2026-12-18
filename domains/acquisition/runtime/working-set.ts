@@ -4,7 +4,7 @@
  * A live find makes it: every person the find examined past the free
  * exclusions is a member, included. From there a person sets members aside,
  * each with a reason, by hand or by a closed predicate this domain
- * evaluates; completion (`completeWorkingSet` in `source.ts`) pays only for
+ * evaluates; completion (submit, then collect, in `complete.ts`) pays only for
  * the members still included and not yet answered for; and a seal makes a
  * list of the included members a completion recorded, none of them sealed
  * before. Several seals from one set make several lists.

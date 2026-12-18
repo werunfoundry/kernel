@@ -655,7 +655,7 @@
     "/v1/working-sets/{key}/complete": {
       "post": {
         "operationId": "completeWorkingSet",
-        "summary": "Complete a working set's included members not yet completed (0100). Dry unless live. Live only when the instance's manifest names a ceiling; more members pending than it refuses the call whole. No field raises it. Needs a verified attestation and a registry.",
+        "summary": "Refused: completing submits, then collects (0101). Call submit, then collect.",
         "security": [{ "attestation": [] }],
         "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
@@ -676,11 +676,132 @@
           }
         },
         "responses": {
-          "200": { "description": "Completion report." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "Completing submits, then collects (0101)." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/submit": {
+      "post": {
+        "operationId": "submitWorkingSet",
+        "summary": "Submit a working set (0101): POST one job per member still to ask, write the ledger, return how many remain. Idempotent. Dry unless live. Live only when the instance's manifest names a ceiling. Needs a verified attestation and a registry.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["maxAge"],
+                "properties": {
+                  "maxAge": { "type": "integer", "minimum": 1 },
+                  "want": { "type": "array", "items": { "type": "string" } },
+                  "live": { "type": "boolean" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Submit report, including remainingToSubmit." },
           "400": { "description": "The body is not what this operation takes." },
           "401": { "description": "No attestation, or it was not verified." },
           "403": { "description": "The instance bearer alone." },
-          "422": { "description": "Live with no ceiling named: a surface does not spend. More members pending than the ceiling, nothing pending, no such set, or no registry." }
+          "422": { "description": "Live with no ceiling named: a surface does not spend. More members left to submit than the ceiling, nothing left to submit, a spend already open, no such set, or no registry." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/collect": {
+      "post": {
+        "operationId": "collectWorkingSet",
+        "summary": "Collect a working set (0101): read each recorded job by id and write what came back. Spends nothing. Needs a verified attestation and a registry.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["maxAge"],
+                "properties": {
+                  "maxAge": { "type": "integer", "minimum": 1 },
+                  "want": { "type": "array", "items": { "type": "string" } },
+                  "live": { "type": "boolean" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Collect report." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "No job waiting to be collected, no such set, or no registry." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/adopt": {
+      "post": {
+        "operationId": "adoptWorkingSetJob",
+        "summary": "A person gives a job id for one member (0101). Collect then reads it. Submit does not POST that member. Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["memberId", "jobId"],
+                "properties": {
+                  "memberId": { "type": "string", "format": "uuid" },
+                  "jobId": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Adopted, in a run of the person's." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "No such set, or the member is not included and still to complete." }
+        }
+      }
+    },
+    "/v1/runs/{id}/abandon": {
+      "post": {
+        "operationId": "abandonRun",
+        "summary": "Close a run the host left running, with a reason (0101). Not cancelled: nobody stopped the work. Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": { "reason": { "type": "string" } },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The run is abandoned." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "The run is not running, or the reason is not in words." }
         }
       }
     },

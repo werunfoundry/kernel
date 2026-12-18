@@ -29,7 +29,10 @@ import type { IdentityVocabulary } from "@werunfoundry/core/identity";
 import type { Registry } from "@werunfoundry/core/runtime/resolve";
 
 import {
+  ABANDON_PATH,
+  ADOPT_PATH,
   APPROVE_PATH,
+  COLLECT_PATH,
   COMPLETE_PATH,
   CONSTITUTE_FROM_SET_PATH,
   CONSTITUTE_PATH,
@@ -39,6 +42,7 @@ import {
   PREDICATE_PATH,
   SET_ASIDE_PATH,
   SOURCE_PATH,
+  SUBMIT_PATH,
   SURFACE_ACT_PATHS,
   BadRequest,
   logQuery,
@@ -80,6 +84,10 @@ const SURFACE_ACT_NAMES = new Set(
     if (path === SET_ASIDE_PATH) return "set_aside";
     if (path === PREDICATE_PATH) return "apply_predicate";
     if (path === COMPLETE_PATH) return "complete";
+    if (path === SUBMIT_PATH) return "submit";
+    if (path === COLLECT_PATH) return "collect";
+    if (path === ADOPT_PATH) return "adopt";
+    if (path === ABANDON_PATH) return "abandon";
     if (path === CONSTITUTE_FROM_SET_PATH) return "constitute_from_working_set";
     return path;
   }),
@@ -187,10 +195,34 @@ export const tools: readonly McpTool[] = [
   },
   {
     name: "complete",
-    description:
-      "Complete a working set's included members not yet completed. Dry unless live; live only when the instance's manifest names a completeCeiling, refused with both numbers when more members remain than that ceiling, and refused when no ceiling is named. No field raises it. Needs a verified attestation and a registry (0100).",
+    description: "Refused: completing submits, then collects (0101). Call submit, then collect.",
     method: "post",
     path: COMPLETE_PATH,
+  },
+  {
+    name: "submit",
+    description:
+      "Submit a working set: POST one job per member still to ask, write the ledger, return how many remain. Idempotent. Dry unless live; live only when the instance's manifest names a completeCeiling. Needs a verified attestation and a registry (0101).",
+    method: "post",
+    path: SUBMIT_PATH,
+  },
+  {
+    name: "collect",
+    description: "Collect a working set's recorded jobs: read each by id and write what came back. Spends nothing. Needs a verified attestation and a registry (0101).",
+    method: "post",
+    path: COLLECT_PATH,
+  },
+  {
+    name: "adopt",
+    description: "A person gives a job id for one member whose job the source holds and the kernel does not. Collect then reads it. Needs a verified attestation (0101).",
+    method: "post",
+    path: ADOPT_PATH,
+  },
+  {
+    name: "abandon",
+    description: "Close a run the host left running, with a reason. Not cancelled: nobody stopped the work. Needs a verified attestation (0101).",
+    method: "post",
+    path: ABANDON_PATH,
   },
   {
     name: "constitute_from_working_set",
@@ -535,6 +567,42 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
             inputSchema: { key: z.string(), maxAge: z.number().int().min(1), want: z.array(z.string()).optional(), live: z.boolean().optional() },
           },
           async (args) => asPerson("complete", args),
+        );
+
+        server.registerTool(
+          "submit",
+          {
+            description: toolOf("submit").description,
+            inputSchema: { key: z.string(), maxAge: z.number().int().min(1), want: z.array(z.string()).optional(), live: z.boolean().optional() },
+          },
+          async (args) => asPerson("submit", args),
+        );
+
+        server.registerTool(
+          "collect",
+          {
+            description: toolOf("collect").description,
+            inputSchema: { key: z.string(), maxAge: z.number().int().min(1), want: z.array(z.string()).optional(), live: z.boolean().optional() },
+          },
+          async (args) => asPerson("collect", args),
+        );
+
+        server.registerTool(
+          "adopt",
+          {
+            description: toolOf("adopt").description,
+            inputSchema: { key: z.string(), memberId: z.string().uuid(), jobId: z.string() },
+          },
+          async (args) => asPerson("adopt", args),
+        );
+
+        server.registerTool(
+          "abandon",
+          {
+            description: toolOf("abandon").description,
+            inputSchema: { id: z.string().uuid(), reason: z.string() },
+          },
+          async (args) => asPerson("abandon", args),
         );
 
         server.registerTool(

@@ -21,7 +21,7 @@ import { Client } from "pg";
 
 import { run as runTable } from "../db/schema.js";
 import type { Database, Finish } from "./run.js";
-import { isRunSummary, openRun, withRun } from "./run.js";
+import { abandonRun, isRunSummary, openRun, withRun } from "./run.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const migrations = join(import.meta.dirname, "../db/migrations");
@@ -240,5 +240,14 @@ describe("withRun", { skip: url ? false : "TEST_DATABASE_URL is not set" }, () =
       }),
     );
     assert.equal((await read(id))?.status, "cancelled");
+  });
+
+  it("abandons a run the host left running, and does not call it cancelled", async () => {
+    const open = await openRun(db, input("test.abandon"));
+    await abandonRun(db, { runId: open.id, reason: "the host died; nobody stopped the work" });
+    const row = await read(open.id);
+    assert.equal(row?.status, "abandoned");
+    assert.equal(row?.error, "the host died; nobody stopped the work");
+    await assert.rejects(abandonRun(db, { runId: open.id, reason: "again" }), /not running/);
   });
 });

@@ -1,5 +1,12 @@
 # 0100 — A working set is selection before the seal
 
+> Completed by [0101](0101-completing-submits-then-collects.md):
+> completing submits the paid jobs and returns; collecting reads them.
+> Submit is idempotent and returns how many members remain to submit.
+> The ceiling stays a bound on spend. A spend refuses while another spend
+> is open on the same object. A person adopts an orphan job id; an orphan
+> run is abandoned, not cancelled.
+
 Supersedes in part [0098](0098-a-surface-may-start-what-stays-inside-and-names-what-leaves.md):
 0098 refused every live spend from a surface. A surface may complete a
 working set when the host named a ceiling of completions in the instance

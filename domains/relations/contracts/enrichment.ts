@@ -82,17 +82,52 @@ export interface Cost {
  * enrichment bound more than once is a sequence, and a source is asked only
  * for kinds it declared.
  */
+/**
+ * What submit returns (0101). `jobId` is the id collect later reads.
+ * `ready` is present when the source already answered on submit: collect
+ * then writes that answer and does not ask again.
+ */
+export type SubmittedJob = { jobId: string; ready?: Completion };
+
+/**
+ * What one read of a job returns. `pending` is the job still running: collect
+ * leaves it, and a later collect reads it again. It is not "found nothing".
+ */
+export type JobReading = Completion | { pending: true };
+
 export interface Enrichment extends Contract {
   /**
    * More keys for one subject. `want` names the kinds the caller is after; an
    * adapter may return others the provider attests. It returns only what the
    * provider's answer carries — never a key it was given and the answer did
    * not repeat.
+   *
+   * The full sourcing pass still waits here. Completing a working set does
+   * not: it submits, then collects (0101).
    */
   complete(
     request: { identity: Identity; want?: string[] },
     ctx: CallContext,
   ): Promise<CallResult<Completion>>;
+
+  /**
+   * Posts one job and returns its id, without waiting for the answer (0101).
+   * A dry run submits nothing.
+   */
+  submit(
+    request: { identity: Identity; want?: string[] },
+    ctx: CallContext,
+  ): Promise<CallResult<SubmittedJob>>;
+
+  /**
+   * Reads one job by the id submit returned, or a person adopted (0101).
+   * One GET, or the answer submit already held. Does not wait.
+   */
+  read(
+    jobId: string,
+    request: { identity: Identity; want?: string[] },
+    ctx: CallContext,
+  ): Promise<CallResult<JobReading>>;
 }
 
 /**

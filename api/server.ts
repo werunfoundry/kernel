@@ -39,6 +39,7 @@ import { drop, propose } from "@werunfoundry/acquisition/runtime/draft";
 import { enrol } from "@werunfoundry/acquisition/runtime/enrol";
 import { constituteSelection, existingList, selectFromRun } from "@werunfoundry/acquisition/runtime/list";
 import { draftFromList } from "@werunfoundry/acquisition/runtime/send";
+import { abandonOrphanRun, adoptWorkingSetJob, collectWorkingSet, submitWorkingSet } from "@werunfoundry/acquisition/runtime/complete";
 import { completeWorkingSet, source } from "@werunfoundry/acquisition/runtime/source";
 import { applyPredicate, constituteFromWorkingSet, listWorkingSets, membersOf, Refused, setAside } from "@werunfoundry/acquisition/runtime/working-set";
 import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
@@ -102,6 +103,10 @@ export const ENROL_PATH = "/v1/enrol";
 export const SET_ASIDE_PATH = "/v1/working-sets/{key}/set-aside";
 export const PREDICATE_PATH = "/v1/working-sets/{key}/predicate";
 export const COMPLETE_PATH = "/v1/working-sets/{key}/complete";
+export const SUBMIT_PATH = "/v1/working-sets/{key}/submit";
+export const COLLECT_PATH = "/v1/working-sets/{key}/collect";
+export const ADOPT_PATH = "/v1/working-sets/{key}/adopt";
+export const ABANDON_PATH = "/v1/runs/{id}/abandon";
 export const CONSTITUTE_FROM_SET_PATH = "/v1/working-sets/{key}/constitute";
 
 /** Every POST a person may start on this surface under attestation (0093, 0098, 0100). */
@@ -115,6 +120,10 @@ export const SURFACE_ACT_PATHS = new Set([
   SET_ASIDE_PATH,
   PREDICATE_PATH,
   COMPLETE_PATH,
+  SUBMIT_PATH,
+  COLLECT_PATH,
+  ADOPT_PATH,
+  ABANDON_PATH,
   CONSTITUTE_FROM_SET_PATH,
 ]);
 
@@ -722,10 +731,34 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
   {
     method: "post",
     path: COMPLETE_PATH,
+    /** Completing submits, then collects (0101). This path refuses. */
+    handler: async ({ db, fingerprints, registry, identity }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["maxAge", "want", "live"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
+      await completeWorkingSet(
+        { db, registry, identity, fingerprints },
+        {
+          key: params.key ?? "",
+          maxPeople: 1,
+          want: ["email"],
+          protectedMaxAgeMinutes: 1,
+          dryRun: true,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+        },
+      );
+      return { status: 422, body: { refused: "completing submits, then collects (0101): submit the set, then collect it" } };
+    },
+  },
+  {
+    method: "post",
+    path: SUBMIT_PATH,
     /**
-     * Complete a working set's included members (0100). Live only within the
-     * ceiling the instance's manifest names: without one, a surface does not
-     * spend (0098), and no field of the call sets or raises it.
+     * Submit a working set's members still to ask (0101). Live only within
+     * the ceiling the instance's manifest names. Returns how many remain.
      */
     handler: async ({ db, fingerprints, registry, identity, surface }, { params, body, attestation: claims }) => {
       if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
@@ -733,18 +766,15 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
       const allowed = new Set(["maxAge", "want", "live"]);
       for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
       const ceiling = surface?.completeCeiling;
-      // The spend refusal is the surface's, before any adapter is needed (0098).
       if (b.live === true && ceiling === undefined) return { status: 422, body: { refused: NO_SPEND } };
       if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
       const maxAge = integer(b.maxAge, "maxAge", 1);
       const want = Array.isArray(b.want) ? b.want.map((w, i) => text(w, `want[${i}]`)) : ["email"];
       if (want.length === 0) throw new BadRequest("want names at least one key kind");
-      const report = await completeWorkingSet(
+      const report = await submitWorkingSet(
         { db, registry, identity, fingerprints },
         {
           key: params.key ?? "",
-          // A rehearsal pays for nothing; held to the ceiling when there is
-          // one, it refuses what the live call would.
           maxPeople: ceiling ?? Number.MAX_SAFE_INTEGER,
           want,
           protectedMaxAgeMinutes: maxAge,
@@ -766,6 +796,80 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           ...(report.workingSet ? { workingSet: report.workingSet } : {}),
         },
       };
+    },
+  },
+  {
+    method: "post",
+    path: COLLECT_PATH,
+    /** Collect a working set's recorded jobs (0101). Spends nothing. */
+    handler: async ({ db, fingerprints, registry, identity }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["maxAge", "want", "live"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
+      const maxAge = integer(b.maxAge, "maxAge", 1);
+      const want = Array.isArray(b.want) ? b.want.map((w, i) => text(w, `want[${i}]`)) : ["email"];
+      if (want.length === 0) throw new BadRequest("want names at least one key kind");
+      const report = await collectWorkingSet(
+        { db, registry, identity, fingerprints },
+        {
+          key: params.key ?? "",
+          maxPeople: Number.MAX_SAFE_INTEGER,
+          want,
+          protectedMaxAgeMinutes: maxAge,
+          dryRun: b.live !== true,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+          ...(claims.email ? { actorLabel: claims.email } : {}),
+        },
+      );
+      return {
+        status: 200,
+        body: {
+          runId: report.runId,
+          dryRun: report.dryRun,
+          status: report.status,
+          ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
+          kept: report.looked.filter((l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated")).length,
+          spent: report.spent,
+          ...(report.workingSet ? { workingSet: report.workingSet } : {}),
+        },
+      };
+    },
+  },
+  {
+    method: "post",
+    path: ADOPT_PATH,
+    /** A person gives a job id for one member (0101). Collect then reads it. */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["memberId", "jobId"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      const r = await adoptWorkingSetJob(
+        { db },
+        {
+          key: params.key ?? "",
+          memberId: uuid(b.memberId, "memberId"),
+          jobId: text(b.jobId, "jobId"),
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+        },
+      );
+      return { status: 200, body: r };
+    },
+  },
+  {
+    method: "post",
+    path: ABANDON_PATH,
+    /** Close a run the host left running (0101). Not cancelled: nobody stopped the work. */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      for (const k of Object.keys(b)) if (k !== "reason") throw new BadRequest(`${k} is not a field of this operation`);
+      await abandonOrphanRun(db, { runId: uuid(params.id, "id"), reason: text(b.reason, "reason"), actor: { type: "human", id: claims.sub } });
+      return { status: 200, body: { runId: params.id, status: "abandoned" } };
     },
   },
   {

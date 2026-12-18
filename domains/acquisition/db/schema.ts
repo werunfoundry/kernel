@@ -833,6 +833,102 @@ export const workingSetMember = acquisition.table(
 );
 
 /**
+ * The ledger of a completion job (decision 0101). One row per member asked.
+ * Written and committed before the POST, in its own transaction: a kill
+ * after that write leaves the row, and a later submit does not POST again.
+ *
+ * `jobId` is the id the source returned. Null after the POST means the id
+ * never came back, or a person has not yet adopted the orphan. Collect
+ * reads by this id. The job's name is not stored: it is not the recovery
+ * key.
+ *
+ * `answer` holds a completion a synchronous source already returned on
+ * submit, so collect can write it without asking again. An asynchronous
+ * source leaves it null: collect GETs by `jobId`.
+ */
+export const workingSetJob = acquisition.table(
+  "working_set_job",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    /** Cascade: a job row is part of its set. */
+    workingSetId: uuid("working_set_id")
+      .notNull()
+      .references(() => workingSet.id, { onDelete: "cascade" }),
+
+    /** Restrict: the member the job was asked for is the evidence. */
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => workingSetMember.id, { onDelete: "restrict" }),
+
+    /** Which source in the enrichment sequence this job was asked of. */
+    sourceIndex: integer("source_index").notNull().default(0),
+
+    /**
+     * The id the source returned, or a person adopted. Null until then.
+     * Collect cannot GET a row without it.
+     */
+    jobId: text("job_id"),
+
+    /**
+     * True when the POST returned and no id came back. A second POST is
+     * refused. Distinct from a row written and the POST not yet answered.
+     */
+    idMissing: boolean("id_missing").notNull().default(false),
+
+    /**
+     * The completion a synchronous submit already received. Null for an
+     * asynchronous job still at the source.
+     */
+    answer: jsonb("answer"),
+
+    /** The collect run that wrote what came back. Null until then. */
+    collectedRunId: uuid("collected_run_id").references(() => run.id, { onDelete: "restrict" }),
+
+    /** Doctrine 5: the run that last wrote this row. */
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+    runId: uuid("run_id").references(() => run.id, { onDelete: "set null" }),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * A member is asked once per source: submit replayed keeps the first
+     * row, and collect reads `workingSetJobOf(memberId)`.
+     */
+    uniqueIndex("working_set_job_member_source_uidx").on(t.memberId, t.sourceIndex),
+
+    /** `jobsToCollect(workingSetId)` — collect reads a set's recorded jobs. */
+    index("working_set_job_set_idx").on(t.workingSetId),
+  ],
+);
+
+/**
+ * The spend open on a working set (decision 0101). Inserted when submit
+ * opens, deleted when that run closes. A second submit of the same set
+ * hits the unique key and is refused, naming the run that holds it.
+ *
+ * Unique on the set, not on the run: the object of the spend is the set.
+ */
+export const workingSetSpend = acquisition.table(
+  "working_set_spend",
+  {
+    workingSetId: uuid("working_set_id")
+      .primaryKey()
+      .references(() => workingSet.id, { onDelete: "cascade" }),
+
+    /** Restrict: the run that is spending is the evidence of the open spend. */
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => run.id, { onDelete: "restrict" }),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+);
+
+/**
  * What a person has acknowledged protection cannot reach, each named:
  *
  * - **a customer, uncovered** (decision 0034): the protected set holds it,

@@ -48,6 +48,9 @@ export const runStatus = core.enum("run_status", [
   "partial",
   "failed",
   "cancelled",
+  // The host died; nobody stopped the work (0101). Not `cancelled`: that
+  // status affirms a person stopped it.
+  "abandoned",
 ]);
 
 /**

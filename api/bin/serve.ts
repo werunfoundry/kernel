@@ -13,7 +13,9 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 
 import { boot } from "@werunfoundry/core/runtime/boot";
+import { checkCatalog } from "@werunfoundry/core/runtime/catalog";
 import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
+import { dependencyOrder } from "@werunfoundry/core/runtime/migrate";
 
 import { createApi, MIN_TOKEN } from "../server.js";
 
@@ -43,6 +45,20 @@ async function main(): Promise<number> {
   }
   console.log(namedDatabase(url));
   const connection = await connect(url, root, "api");
+  // Wanted consequence: deploy-then-migrate is total outage until migrate
+  // runs. Migrate, then deploy. The refusal names that; nothing listens.
+  const { order, issues: orderIssues } = dependencyOrder(booted.domains);
+  if (orderIssues.some((i) => i.severity === "error")) {
+    for (const i of orderIssues) console.log(`  ✖ ${i.at}\n      ${i.message}`);
+    await connection.end().catch(() => {});
+    return 1;
+  }
+  const catalog = await checkCatalog(connection.db, { root, layers: ["core", ...order] });
+  if (!catalog.ok) {
+    console.log(`api: ${catalog.message}`);
+    await connection.end().catch(() => {});
+    return 1;
+  }
   const host = process.env.KERNEL_API_HOST ?? "127.0.0.1";
   const server = createServer(
     createApi({

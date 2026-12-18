@@ -22,6 +22,7 @@ import { after, before, describe, it } from "node:test";
 
 import { Client } from "pg";
 
+import { journalHashes } from "./catalog.js";
 import { checkValueOf, generateSecret } from "./fingerprint.js";
 import { verify } from "./verify.js";
 
@@ -46,9 +47,26 @@ before(async () => {
 
   const db = new Client({ connectionString: url });
   await db.connect();
-  const migrations = join(kernel, "core/db/migrations");
-  for (const file of readdirSync(migrations).filter((f) => f.endsWith(".sql")).sort()) {
-    await db.query(readFileSync(join(migrations, file), "utf8"));
+  // Apply every layer the instances may enable, and record the hashes the
+  // catalog guard compares — applying SQL alone leaves bookkeeping empty.
+  await db.query("create schema if not exists drizzle");
+  for (const layer of ["core", "relations", "acquisition"] as const) {
+    const dir =
+      layer === "core"
+        ? join(kernel, "core/db/migrations")
+        : join(kernel, "domains", layer, "db/migrations");
+    for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+      await db.query(readFileSync(join(dir, file), "utf8"));
+    }
+    await db.query(
+      `create table if not exists drizzle.__migrations_${layer} (id serial primary key, hash text not null, created_at bigint)`,
+    );
+    for (const entry of journalHashes(dir)) {
+      await db.query(`insert into drizzle.__migrations_${layer} (hash, created_at) values ($1, $2)`, [
+        entry.hash,
+        entry.when,
+      ]);
+    }
   }
   await db.end();
 
@@ -117,6 +135,7 @@ function instance(
     mkdirSync(dirname(at), { recursive: true });
     symlinkSync(to, at, "dir");
   };
+  link("@werunfoundry/core", join(kernel, "core"));
   link("@werunfoundry/relations", join(kernel, "domains/relations"));
   link("@werunfoundry/acquisition", join(kernel, "domains/acquisition"));
   const domains = Object.keys(truths).length ? "[relations, acquisition]" : "[relations]";

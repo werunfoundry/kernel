@@ -84,9 +84,14 @@ from invented data, so before anything is configured:
 ```
 cp .env.example .env          # set DATABASE_URL (and DIRECT_URL, for migrations)
 pnpm migrate                  # installs core, relations, acquisition — in that order
-pnpm verify                   # boots, opens a dry run, probes every adapter
+pnpm verify                   # boots, checks the catalog, opens a dry run, probes every adapter
 pnpm source -- --max-age 60 --max-people 10 --want email
 ```
+
+Migrate, then deploy. The API refuses to listen when the catalog and the
+packages disagree — journal hash or enum label. Deploying first is a total
+outage (no read, no write) until `kernel-migrate` has run on `DIRECT_URL`.
+That order is the procedure, not an accident of the guard.
 
 `pnpm source` is a dry run until you add `--live`. It reads the protected
 accounts first, whole and fresh, and sources nobody if it cannot (0031). In

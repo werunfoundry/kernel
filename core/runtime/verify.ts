@@ -8,9 +8,12 @@
  *
  *   1. boot — domains, manifest, bindings, credentials, every issue at once;
  *   2. load the truths, which boot deliberately does not;
- *   3. open a run, in dry run, in the database the instance owns;
- *   4. probe each adapter that offers a probe (decision 0009);
- *   5. close the run with what happened, and say it.
+ *   3. check the catalog against the packages (journal hashes and enum
+ *      labels) — a round trip that opens a run with `cli` alone cannot see
+ *      that `surface` is missing;
+ *   4. open a run, in dry run, in the database the instance owns;
+ *   5. probe each adapter that offers a probe (decision 0009);
+ *   6. close the run with what happened, and say it.
  *
  * Dry run all the way: a probe is a read, and the context says no write may
  * happen even if an adapter were careless. The run row is the one thing it
@@ -28,8 +31,10 @@ import type { AdapterEnv } from "../contracts/types.js";
 import { loadTruthEntries, loadTruths } from "../manifest/load.js";
 import { measurability } from "../manifest/measure.js";
 import { boot } from "./boot.js";
+import { checkCatalog } from "./catalog.js";
 import type { Connection } from "./connect.js";
 import { connect, namedDatabase } from "./connect.js";
+import { dependencyOrder } from "./migrate.js";
 import type { OpenRun } from "./run.js";
 import { openRun } from "./run.js";
 
@@ -157,6 +162,22 @@ export async function verify(options: VerifyOptions): Promise<number> {
   const unprobed: string[] = [];
   let closed = false;
   try {
+    /* 3. catalog — before any write that could 22P02 -------------------- */
+
+    const { order, issues: orderIssues } = dependencyOrder(booted.domains);
+    if (orderIssues.some((i) => i.severity === "error")) {
+      for (const i of orderIssues) say(`  ✖ ${i.at}\n      ${i.message}`);
+      await connection.end().catch(() => {});
+      return 1;
+    }
+    const catalog = await checkCatalog(connection.db, { root: options.root, layers: ["core", ...order] });
+    if (!catalog.ok) {
+      say(`\ncatalog: ${catalog.message}`);
+      await connection.end().catch(() => {});
+      return 1;
+    }
+    say("catalog: migrations and enum labels match the packages");
+
     try {
       open = await openRun(connection.db, {
         processKey: "instance.verify",
@@ -171,7 +192,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
     }
     say(`\nrun: ${open.id} opened, dry run`);
 
-    /* 4. probe ---------------------------------------------------------- */
+    /* 5. probe ---------------------------------------------------------- */
 
     try {
       for (const resolved of booted.registry.list()) {
@@ -200,7 +221,7 @@ export async function verify(options: VerifyOptions): Promise<number> {
       say(`  ✖ ${failures.at(-1)}`);
     }
   } finally {
-    /* 5. close ---------------------------------------------------------- */
+    /* 6. close ---------------------------------------------------------- */
 
     if (open) {
       const status = failures.length === 0 ? "succeeded" : "failed";

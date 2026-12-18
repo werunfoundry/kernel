@@ -84,6 +84,15 @@ providers:
 # Where the truth documents live, relative to this file.
 truthsDir: truths
 
+# A surface spends nothing (decision 0098) unless this names how much one
+# call may complete (decision 0100): the members of a working set a surface
+# may have completed at once, as a whole number. A call cannot raise it, and
+# a terminal is not held to it. Left out, as here, a surface completes
+# nobody.
+#
+# surface:
+#   completeCeiling: <a whole number>
+
 # The register's versions (decisions 0052, 0058, 0063). An erasure keeps the
 # objection of a person who objected as one keyed fingerprint per key, under
 # a secret the instance holds. A secret is generated, never shipped, so this

@@ -178,6 +178,10 @@ export const instanceManifestSchema = z.object({
   truthsDir: relativePath,
   networks: z.array(identifier).optional(),
   fingerprints: fingerprintVersionsSchema.optional(),
+  surface: z
+    .object({ completeCeiling: z.number().int("a whole number").min(1, "at least 1: to spend nothing, leave it out").optional() })
+    .strict()
+    .optional(),
 });
 
 export const truthDocSchema = z.object({

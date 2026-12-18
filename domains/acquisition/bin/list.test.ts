@@ -116,7 +116,7 @@ describe("kernel-list", { skip: base ? false : "TEST_DATABASE_URL is not set" },
   it("refuses a selection from a run and a file at once", async () => {
     const r = await run([...fromFile, "--from-run", "00000000-0000-0000-0000-000000000000"], { terminal: true, typed: "october\n" });
     assert.equal(r.status, 1, r.out);
-    assert.match(r.out, /one of --from-run or --from-file, are required/);
+    assert.match(r.out, /one of --from-run, --from-file or --from-working-set, are required/);
     assert.deepEqual([await count("relations.list"), await count("core.run")], [0, 0]);
   });
 

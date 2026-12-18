@@ -39,10 +39,11 @@ import { drop, propose } from "@werunfoundry/acquisition/runtime/draft";
 import { enrol } from "@werunfoundry/acquisition/runtime/enrol";
 import { constituteSelection, existingList, selectFromRun } from "@werunfoundry/acquisition/runtime/list";
 import { draftFromList } from "@werunfoundry/acquisition/runtime/send";
-import { source } from "@werunfoundry/acquisition/runtime/source";
+import { completeWorkingSet, source } from "@werunfoundry/acquisition/runtime/source";
+import { applyPredicate, constituteFromWorkingSet, listWorkingSets, membersOf, Refused, setAside } from "@werunfoundry/acquisition/runtime/working-set";
 import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
 import type { IdentityVocabulary } from "@werunfoundry/core/identity";
-import type { DomainManifest } from "@werunfoundry/core/manifest/types";
+import type { DomainManifest, SurfaceAllowance } from "@werunfoundry/core/manifest/types";
 import { NOT_REACHED, planErasure } from "@werunfoundry/core/runtime/erase";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Registry } from "@werunfoundry/core/runtime/resolve";
@@ -77,6 +78,12 @@ export interface ApiDeps {
    */
   registry?: Registry;
   identity?: IdentityVocabulary;
+  /**
+   * What the instance's manifest allows a surface beyond 0098 (0100): a
+   * ceiling on what one completion may pay for. Absent, a surface spends
+   * nothing. The entry forwards it; no request can set or raise it.
+   */
+  surface?: SurfaceAllowance;
 }
 
 type Reply = { status: number; body: unknown };
@@ -92,8 +99,12 @@ export const SOURCE_PATH = "/v1/source";
 export const CONSTITUTE_PATH = "/v1/lists";
 export const DRAFT_FROM_LIST_PATH = "/v1/drafts/from-list";
 export const ENROL_PATH = "/v1/enrol";
+export const SET_ASIDE_PATH = "/v1/working-sets/{key}/set-aside";
+export const PREDICATE_PATH = "/v1/working-sets/{key}/predicate";
+export const COMPLETE_PATH = "/v1/working-sets/{key}/complete";
+export const CONSTITUTE_FROM_SET_PATH = "/v1/working-sets/{key}/constitute";
 
-/** Every POST a person may start on this surface under attestation (0093, 0098). */
+/** Every POST a person may start on this surface under attestation (0093, 0098, 0100). */
 export const SURFACE_ACT_PATHS = new Set([
   APPROVE_PATH,
   DROP_PATH,
@@ -101,6 +112,10 @@ export const SURFACE_ACT_PATHS = new Set([
   CONSTITUTE_PATH,
   DRAFT_FROM_LIST_PATH,
   ENROL_PATH,
+  SET_ASIDE_PATH,
+  PREDICATE_PATH,
+  COMPLETE_PATH,
+  CONSTITUTE_FROM_SET_PATH,
 ]);
 
 export const isSurfaceActRoute = (method: string, path: string) =>
@@ -111,6 +126,7 @@ export const isApproveRoute = (method: string, path: string) => method.toLowerCa
 
 const PERSON_REFUSED = "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)";
 const NO_REGISTRY = "this surface has no registry; nothing was called";
+const NO_SPEND = "a surface does not spend";
 
 export const MIN_TOKEN = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -448,6 +464,22 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
   },
   {
     method: "get",
+    path: "/v1/working-sets",
+    handler: async ({ db }) => ({ status: 200, body: { workingSets: await listWorkingSets(db) } }),
+  },
+  {
+    method: "get",
+    path: "/v1/working-sets/{key}/members",
+    handler: async ({ db }, { params }) => {
+      const key = params.key;
+      if (!key) throw new BadRequest("key is required");
+      const members = await membersOf(db, key);
+      if (!members) return { status: 404, body: { refused: "no such working set" } };
+      return { status: 200, body: { members } };
+    },
+  },
+  {
+    method: "get",
     path: "/v1/drafts",
     handler: async ({ db }, { query }) => {
       const state = query.get("state");
@@ -591,7 +623,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
       const allowed = new Set(["maxAge", "maxPeople", "want", "perCompany", "limit", "live"]);
       for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
       // The spend refusal is the surface's, before any adapter is needed (0098).
-      if (b.live === true) return { status: 422, body: { refused: "a surface does not spend" } };
+      if (b.live === true) return { status: 422, body: { refused: NO_SPEND } };
       if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
       const maxAge = integer(b.maxAge, "maxAge", 1);
       const maxPeople = integer(b.maxPeople, "maxPeople", 1);
@@ -653,6 +685,102 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
         trigger: "surface",
       });
       return { status: 201, body: { runId: r.runId, key, members: r.members, constituted: r.constituted } };
+    },
+  },
+  {
+    method: "post",
+    path: SET_ASIDE_PATH,
+    /** Set members of a working set aside, with a reason in words (0100). */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["memberIds", "reason"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      if (!Array.isArray(b.memberIds)) throw new BadRequest("memberIds is an array of uuids");
+      const memberIds = b.memberIds.map((id, i) => uuid(id, `memberIds[${i}]`));
+      const r = await setAside(db, { key: params.key ?? "", memberIds, reason: b.reason, by: claims.sub, trigger: "surface" });
+      return { status: 200, body: r };
+    },
+  },
+  {
+    method: "post",
+    path: PREDICATE_PATH,
+    /** Apply a closed predicate to a working set: who does not meet it is set aside, with why (0100). */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      for (const k of Object.keys(b)) if (k !== "predicate") throw new BadRequest(`${k} is not a field of this operation`);
+      const r = await applyPredicate(db, { key: params.key ?? "", predicate: b.predicate, by: claims.sub, trigger: "surface" });
+      return { status: 200, body: r };
+    },
+  },
+  {
+    method: "post",
+    path: COMPLETE_PATH,
+    /**
+     * Complete a working set's included members (0100). Live only within the
+     * ceiling the instance's manifest names: without one, a surface does not
+     * spend (0098), and no field of the call sets or raises it.
+     */
+    handler: async ({ db, fingerprints, registry, identity, surface }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["maxAge", "want", "live"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      const ceiling = surface?.completeCeiling;
+      // The spend refusal is the surface's, before any adapter is needed (0098).
+      if (b.live === true && ceiling === undefined) return { status: 422, body: { refused: NO_SPEND } };
+      if (!registry || !identity) return { status: 422, body: { refused: NO_REGISTRY } };
+      const maxAge = integer(b.maxAge, "maxAge", 1);
+      const want = Array.isArray(b.want) ? b.want.map((w, i) => text(w, `want[${i}]`)) : ["email"];
+      if (want.length === 0) throw new BadRequest("want names at least one key kind");
+      const report = await completeWorkingSet(
+        { db, registry, identity, fingerprints },
+        {
+          key: params.key ?? "",
+          // A rehearsal pays for nothing; held to the ceiling when there is
+          // one, it refuses what the live call would.
+          maxPeople: ceiling ?? Number.MAX_SAFE_INTEGER,
+          want,
+          protectedMaxAgeMinutes: maxAge,
+          dryRun: b.live !== true,
+          trigger: "surface",
+          actor: { type: "human", id: claims.sub },
+        },
+      );
+      return {
+        status: 200,
+        body: {
+          runId: report.runId,
+          dryRun: report.dryRun,
+          status: report.status,
+          ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
+          kept: report.looked.filter((l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated")).length,
+          spent: report.spent,
+          ...(report.workingSet ? { workingSet: report.workingSet } : {}),
+        },
+      };
+    },
+  },
+  {
+    method: "post",
+    path: CONSTITUTE_FROM_SET_PATH,
+    /** Constitute and seal a list from a working set's included, recorded, unsealed members (0100, 0037). */
+    handler: async ({ db }, { params, body, attestation: claims }) => {
+      if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
+      const b = object(body);
+      const allowed = new Set(["list", "description"]);
+      for (const k of Object.keys(b)) if (!allowed.has(k)) throw new BadRequest(`${k} is not a field of this operation`);
+      const listKey = text(b.list, "list").trim();
+      if (!listKey) throw new BadRequest("list is a string");
+      const r = await constituteFromWorkingSet(db, {
+        key: params.key ?? "",
+        listKey,
+        ...(typeof b.description === "string" ? { description: b.description } : {}),
+        by: claims.sub,
+        trigger: "surface",
+      });
+      return { status: 201, body: { runId: r.runId, list: listKey, members: r.members } };
     },
   },
   {
@@ -1012,6 +1140,7 @@ export function createApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResp
         answered(reply.status, reply.body, reply.status >= 400 ? refusalReason(reply) : "");
       } catch (error) {
         if (error instanceof BadRequest) return answered(400, { refused: error.message }, error.message);
+        if (error instanceof Refused) return answered(422, { refused: error.message }, error.message);
         if (res.headersSent) return;
         const { code, message } = queryFailure(error);
         logQuery(req, 500, `${code} ${message}`, requestId);

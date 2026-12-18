@@ -5,11 +5,13 @@
  *
  *   kernel-list --key <key> --from-run <runId> --by <who> [--description "<what>"] [--dry-run]
  *   kernel-list --key <key> --from-file <path> --by <who> [--description "<what>"] [--dry-run]
+ *   kernel-list --key <key> --from-working-set <set> --by <who> [--description "<what>"] [--dry-run]
  *
- * From the people a live sourcing run kept, or from a file with one address
- * or domain per line, each naming a recorded subject. Never from a live
- * query: the list is frozen, and where its members came from is kept beside
- * it.
+ * From the people a live sourcing run kept, from a file with one address
+ * or domain per line, each naming a recorded subject, or from the members
+ * of a working set still included, recorded by a completion, and sealed in
+ * no list yet (decision 0100). Never from a live query: the list is frozen,
+ * and where its members came from is kept beside it.
  *
  * A recorded subject is one sourcing wrote: no command records a person the
  * instance knows otherwise, so one met outside sourcing cannot be listed
@@ -31,6 +33,7 @@ import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
 import type { Selection } from "../runtime/list.js";
 import { constituteSelection, existingList, selectFromLines, selectFromRun } from "../runtime/list.js";
+import { constituteFromWorkingSet, selectFromWorkingSet } from "../runtime/working-set.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
@@ -49,11 +52,12 @@ async function main(): Promise<number> {
   const key = value("key")?.trim() ?? "";
   const fromRun = value("from-run");
   const fromFile = value("from-file");
+  const fromSet = value("from-working-set");
   const by = value("by") ?? "";
   const description = value("description");
   const dryRun = flag("dry-run");
-  if (!key || !by || !fromRun === !fromFile) {
-    console.log("list: --key, --by, and one of --from-run or --from-file, are required.");
+  if (!key || !by || [fromRun, fromFile, fromSet].filter(Boolean).length !== 1) {
+    console.log("list: --key, --by, and one of --from-run, --from-file or --from-working-set, are required.");
     return 1;
   }
   if (!dryRun && !process.stdin.isTTY) {
@@ -86,12 +90,17 @@ async function main(): Promise<number> {
     }
     let selection: Selection;
     try {
-      selection = fromRun ? await selectFromRun(connection.db, fromRun) : await selectFromLines(connection.db, text, basename(fromFile!));
+      selection = fromRun
+        ? await selectFromRun(connection.db, fromRun)
+        : fromSet
+          ? await selectFromWorkingSet(connection.db, fromSet)
+          : await selectFromLines(connection.db, text, basename(fromFile!));
     } catch (error) {
       console.log(`list: ${(error as Error).message}. Nothing was written.`);
       return 1;
     }
-    console.log(`list ${key}: ${selection.members.length} members, from ${fromRun ? `run ${fromRun}` : basename(fromFile!)}`);
+    const origin = fromRun ? `run ${fromRun}` : fromSet ? `working set ${fromSet}` : basename(fromFile!);
+    console.log(`list ${key}: ${selection.members.length} members, from ${origin}`);
     for (const line of selection.shown) console.log(`  - ${line}`);
     console.log("A list is a selection, never a permission: opt-outs and protection are read when something is sent, not here.");
     if (dryRun) {
@@ -103,6 +112,11 @@ async function main(): Promise<number> {
     if (again.trim() !== key) {
       console.log("list: what was typed does not match. Nothing was written.");
       return 1;
+    }
+    if (fromSet) {
+      const s = await constituteFromWorkingSet(connection.db, { key: fromSet, listKey: key, ...(description ? { description } : {}), by, trigger: "cli" });
+      console.log(`run: ${s.runId} — list ${key} constituted and sealed, ${s.members} members; working set ${fromSet} marks them sealed`);
+      return 0;
     }
     const r = await constituteSelection(connection.db, { key, ...(description ? { description } : {}), selection, by, trigger: "cli" });
     console.log(`run: ${r.runId} — ${r.constituted ? `list ${key} constituted and sealed, ${r.members} members` : `a list ${key} was constituted meanwhile; it stands, and nothing changed`}`);

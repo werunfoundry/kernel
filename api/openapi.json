@@ -3,7 +3,7 @@
   "info": {
     "title": "kernel",
     "version": "0.1.0",
-    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person — except an attested act (0093, 0098): the attestation says who, and actorId is that identity. A surface may start sourcing as a rehearsal, constitute a list, draft from a list, drop a draft, enrol naming the drafts it sends, and approve."
+    "description": "The kernel's HTTP API (decision 0040). One bearer token per instance; it says the caller holds it, not who acts. An actor is declared, as attribution, and may not be a person — except an attested act (0093, 0098): the attestation says who, and actorId is that identity. A surface may start sourcing as a rehearsal, constitute a list, draft from a list, drop a draft, enrol naming the drafts it sends, and approve. On a working set (0100) it may set members aside with a reason, apply a closed predicate, complete within the ceiling the instance's manifest names — without one, a surface does not spend — and constitute a list from it."
   },
   "security": [{ "instanceToken": [] }],
   "components": {
@@ -137,6 +137,39 @@
           "byKeys": { "type": "integer", "description": "Of those, the rows reached only by keys." },
           "basis": { "type": "string" }
         }
+      },
+      "WorkingSet": {
+        "type": "object",
+        "required": ["key", "findRunId", "createdAt", "included", "setAside", "completed", "recorded", "sealed"],
+        "description": "A working set a live find made (decision 0100), with what it holds.",
+        "properties": {
+          "key": { "type": "string" },
+          "description": { "type": ["string", "null"] },
+          "findRunId": { "type": "string", "format": "uuid" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "included": { "type": "integer" },
+          "setAside": { "type": "integer" },
+          "completed": { "type": "integer", "description": "Included members a completion answered for, kept or not." },
+          "recorded": { "type": "integer", "description": "Included members a completion recorded as a person." },
+          "sealed": { "type": "integer", "description": "Members a sealed list already names." }
+        }
+      },
+      "WorkingSetMember": {
+        "type": "object",
+        "required": ["id", "status"],
+        "description": "What the people source showed and the company targeted; not the person's keys.",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "status": { "type": "string", "enum": ["included", "set_aside"] },
+          "reason": { "type": ["string", "null"], "description": "Why the member was set aside, in words." },
+          "fullName": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "companyDomain": { "type": ["string", "null"] },
+          "companyName": { "type": ["string", "null"] },
+          "completedRunId": { "type": ["string", "null"], "format": "uuid" },
+          "personId": { "type": ["string", "null"], "format": "uuid" },
+          "sealedInListId": { "type": ["string", "null"], "format": "uuid" }
+        }
       }
     }
   },
@@ -178,7 +211,7 @@
     "/v1/experiments": {
       "get": {
         "operationId": "listExperiments",
-        "summary": "Experiments in one status, by slug, at most 100.",
+        "summary": "Experiments in one status, by slug, at most 100. Experiments only, never message drafts.",
         "parameters": [{ "name": "status", "in": "query", "required": true, "schema": { "type": "string", "enum": ["draft", "running", "measuring", "validated", "killed"] } }],
         "responses": {
           "200": { "description": "The experiments.", "content": { "application/json": { "schema": { "type": "object", "properties": { "experiments": { "type": "array", "items": { "$ref": "#/components/schemas/Experiment" } } } } } } },
@@ -226,7 +259,7 @@
     "/v1/experiments/{id}/drafts": {
       "get": {
         "operationId": "listExperimentDrafts",
-        "summary": "Drafts of one experiment, oldest first, at most 100. Optional state filter. Same view as GET /v1/drafts.",
+        "summary": "Message drafts of one experiment, oldest first, at most 100. Optional state filter. Same view as GET /v1/drafts. A draft is a message for one person, not an experiment whose status is draft.",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
           { "name": "state", "in": "query", "required": false, "schema": { "type": "string", "enum": ["drafting", "awaiting_review", "approved", "dropped", "queued", "sent", "failed"] } }
@@ -413,7 +446,7 @@
     "/v1/drafts": {
       "get": {
         "operationId": "listDrafts",
-        "summary": "Drafts in one state, oldest first, at most 100.",
+        "summary": "Message drafts in one state, oldest first, at most 100. Messages only, never experiments.",
         "description": "Correction of this published route: each line carries the recipient's name, title and company. When the person has opted out, the rendered subject and body are withheld.",
         "parameters": [{ "name": "state", "in": "query", "required": true, "schema": { "type": "string", "enum": ["drafting", "awaiting_review", "approved", "dropped", "queued", "sent", "failed"] } }],
         "responses": {
@@ -521,6 +554,160 @@
           "403": { "description": "The instance bearer alone." },
           "404": { "description": "No such draft." },
           "422": { "description": "The subject key does not match, or the draft is past dropping." }
+        }
+      }
+    },
+    "/v1/working-sets": {
+      "get": {
+        "operationId": "listWorkingSets",
+        "summary": "Working sets by key, at most 100, with how many members each holds in each state (0100).",
+        "responses": {
+          "200": { "description": "The working sets.", "content": { "application/json": { "schema": { "type": "object", "properties": { "workingSets": { "type": "array", "items": { "$ref": "#/components/schemas/WorkingSet" } } } } } } },
+          "401": { "description": "No token, or not the instance's." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/members": {
+      "get": {
+        "operationId": "listWorkingSetMembers",
+        "summary": "Members of one working set, oldest first, at most 100 (0100).",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The members.", "content": { "application/json": { "schema": { "type": "object", "properties": { "members": { "type": "array", "items": { "$ref": "#/components/schemas/WorkingSetMember" } } } } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such working set." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/set-aside": {
+      "post": {
+        "operationId": "setAside",
+        "summary": "Set members of a working set aside, with a reason in words (0100). A member a sealed list names is refused. Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["memberIds", "reason"],
+                "properties": {
+                  "memberIds": { "type": "array", "minItems": 1, "items": { "type": "string", "format": "uuid" } },
+                  "reason": { "type": "string", "description": "Required, and must say something in words." }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Set aside, in a run of the person's." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "No reason in words, no such set or member, or a member a sealed list names." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/predicate": {
+      "post": {
+        "operationId": "applyPredicate",
+        "summary": "Apply a closed predicate to a working set (0100): every included member it does not meet is set aside with why, and the predicate is kept on the set. Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["predicate"],
+                "properties": {
+                  "predicate": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "properties": {
+                      "titleContains": { "type": "string", "description": "The title the people source showed contains this, ignoring case." },
+                      "companyDomainIs": { "type": "string", "description": "The company's domain is this host." }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Applied, in a run of the person's." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "Not a predicate this domain evaluates, or no such set." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/complete": {
+      "post": {
+        "operationId": "completeWorkingSet",
+        "summary": "Complete a working set's included members not yet completed (0100). Dry unless live. Live only when the instance's manifest names a ceiling; more members pending than it refuses the call whole. No field raises it. Needs a verified attestation and a registry.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["maxAge"],
+                "properties": {
+                  "maxAge": { "type": "integer", "minimum": 1 },
+                  "want": { "type": "array", "items": { "type": "string" } },
+                  "live": { "type": "boolean" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Completion report." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "Live with no ceiling named: a surface does not spend. More members pending than the ceiling, nothing pending, no such set, or no registry." }
+        }
+      }
+    },
+    "/v1/working-sets/{key}/constitute": {
+      "post": {
+        "operationId": "constituteFromWorkingSet",
+        "summary": "Constitute and seal a list from a working set's included members a completion recorded and no list sealed yet (0100, 0037). Needs a verified attestation.",
+        "security": [{ "attestation": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["list"],
+                "properties": {
+                  "list": { "type": "string", "description": "The key of the list to constitute." },
+                  "description": { "type": "string" }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Constituted and sealed; the members are marked sealed in the set." },
+          "400": { "description": "The body is not what this operation takes." },
+          "401": { "description": "No attestation, or it was not verified." },
+          "403": { "description": "The instance bearer alone." },
+          "422": { "description": "The list already exists, no such set, or no member to seal." }
         }
       }
     },

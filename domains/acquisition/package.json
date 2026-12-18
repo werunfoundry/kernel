@@ -27,6 +27,7 @@
     "./runtime/send": "./runtime/send.ts",
     "./runtime/list": "./runtime/list.ts",
     "./runtime/source": "./runtime/source.ts",
+    "./runtime/working-set": "./runtime/working-set.ts",
     "./runtime/before-erasure": "./runtime/before-erasure.ts",
     "./db/migrations/*": "./db/migrations/*"
   },
@@ -97,6 +98,10 @@
       "./runtime/source": {
         "types": "./dist/runtime/source.d.ts",
         "default": "./dist/runtime/source.js"
+      },
+      "./runtime/working-set": {
+        "types": "./dist/runtime/working-set.d.ts",
+        "default": "./dist/runtime/working-set.js"
       },
       "./runtime/before-erasure": {
         "types": "./dist/runtime/before-erasure.d.ts",

@@ -95,6 +95,10 @@ The hosted entry does not yet forward the registry or the identity, so on
 a deployed instance the sourcing and enrolment routes refuse without
 calling them.
 
+> Built by edgesrun/edges-works#24: the hosted entry forwards `registry` and
+> `identity` to `createApi` and `createMcp`. Sourcing and enrolment on the
+> deployed instance no longer refuse for want of a registry.
+
 ## Not decided here
 
 Stopping an experiment (0072). Constituting from a hand file (0092). The

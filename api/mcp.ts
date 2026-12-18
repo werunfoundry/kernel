@@ -188,7 +188,7 @@ export const tools: readonly McpTool[] = [
   {
     name: "complete",
     description:
-      "Complete a working set's included members not yet completed. Dry unless live; live only when the instance's manifest names a ceiling, and refused whole when more members are pending than it. No field raises it. Needs a verified attestation and a registry (0100).",
+      "Complete a working set's included members not yet completed. Dry unless live; live only when the instance's manifest names a completeCeiling, refused with both numbers when more members remain than that ceiling, and refused when no ceiling is named. No field raises it. Needs a verified attestation and a registry (0100).",
     method: "post",
     path: COMPLETE_PATH,
   },

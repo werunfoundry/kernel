@@ -78,7 +78,7 @@ import { readAcknowledged } from "./acknowledge.js";
 import type { Protection } from "./protection.js";
 import { ancestry, isHost, readProtection } from "./protection.js";
 import type { Predicate } from "./working-set.js";
-import { makeWorkingSet, predicateOf, readWorkingSet, Refused, toComplete } from "./working-set.js";
+import { dropWorkingSet, makeWorkingSet, predicateOf, readWorkingSet, Refused, toComplete } from "./working-set.js";
 
 /** The contract names this path asks the registry for. */
 export const SOURCING_CONTRACTS = { targetList: "target_list", peopleSource: "people_source", enrichment: "enrichment", crm: "crm" } as const;
@@ -111,6 +111,13 @@ export interface SourceRequest {
    * Absent, the full pass. `maxPeople` then bounds the people found.
    */
   find?: { key: string; description?: string; predicate?: Predicate };
+  /**
+   * The host's completion ceiling (0100). A live find that would leave more
+   * members included than this refuses and keeps no set — so the operator
+   * learns before filtering, not at complete. Absent, the find does not
+   * check (a terminal complete names its own --max-people).
+   */
+  completeCeiling?: number;
 }
 
 export interface Looked {
@@ -806,6 +813,17 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
       });
       if ("conflict" in made) throw new Stop(made.conflict);
       report.workingSet = { key: find.key, included: made.included, setAside: made.setAside };
+      // Refuse at the find when the host ceiling cannot cover what is included
+      // (0100): complete would refuse the same numbers later; learning here
+      // is before anyone filters. The set is dropped; the found rows stay.
+      const ceiling = request.completeCeiling;
+      if (ceiling !== undefined && made.included > ceiling) {
+        await dropWorkingSet(deps.db, find.key);
+        report.workingSet = undefined;
+        throw new Refused(
+          `${made.included} members of working set ${find.key} would be included and still to complete, more than the host ceiling of ${ceiling} completions; the set was not kept. A surface cannot complete this find; from a terminal, --complete with --max-people at least ${made.included}, or find fewer`,
+        );
+      }
     }
   } catch (thrown) {
     if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);

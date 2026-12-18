@@ -126,7 +126,7 @@ export const isApproveRoute = (method: string, path: string) => method.toLowerCa
 
 const PERSON_REFUSED = "a person cannot act through this API: its token says who holds it, not who acts (decision 0040)";
 const NO_REGISTRY = "this surface has no registry; nothing was called";
-const NO_SPEND = "a surface does not spend";
+const NO_SPEND = "a surface does not spend: the instance names no completeCeiling";
 
 export const MIN_TOKEN = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

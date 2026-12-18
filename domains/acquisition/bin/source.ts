@@ -106,6 +106,7 @@ async function main(): Promise<number> {
       return 1;
     }
     const deps = { db: connection.db, registry: booted.registry, identity: booted.identity, fingerprints: booted.fingerprints };
+    const hostCeiling = booted.manifest.surface?.completeCeiling;
     const common = {
       maxPeople,
       want: values("want").length ? values("want") : ["email"],
@@ -120,6 +121,7 @@ async function main(): Promise<number> {
         ? await completeWorkingSet(deps, { ...common, key: completeKey })
         : await source(deps, {
             ...common,
+            ...(typeof hostCeiling === "number" ? { completeCeiling: hostCeiling } : {}),
             ...(limit > 0 ? { query: { limit } } : {}),
             ...(perCompany > 0 ? { peoplePerCompany: perCompany } : {}),
             ...(findKey
@@ -205,6 +207,9 @@ async function main(): Promise<number> {
       list("found, not completed", by("person", "found"), true);
       const w = report.workingSet;
       console.log(w ? `  working set ${w.key}: ${w.included} included, ${w.setAside} set aside` : "  dry run — no working set was made");
+      if (typeof hostCeiling === "number") {
+        console.log(`  host completeCeiling: ${hostCeiling}${w && w.included > hostCeiling ? " — more included than the ceiling; a surface cannot complete this set" : ""}`);
+      }
     } else {
       console.log(`  ${report.dryRun ? "would keep" : "kept"}: ${kept.length}`);
     }

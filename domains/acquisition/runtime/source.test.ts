@@ -863,6 +863,14 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
     assert.equal(await runsOf("acquisition.source"), before);
   });
 
+  it("refuses a live find when included exceeds the host ceiling, names both numbers, and keeps no set", async () => {
+    await assert.rejects(
+      run({ find: { key: "q3" }, completeCeiling: 1 }),
+      (e: Error) => e instanceof Refused && /2 members of working set q3 would be included.*host ceiling of 1 completions; the set was not kept/.test(e.message),
+    );
+    assert.deepEqual((await client.query("select key from acquisition.working_set")).rows, []);
+  });
+
   it("applies a predicate given at the door: who does not meet it is in the set, set aside, with why", async () => {
     const r = await run({ find: { key: "q3", predicate: { titleContains: "sales" } } });
     assert.deepEqual(r.workingSet, { key: "q3", included: 1, setAside: 1 });

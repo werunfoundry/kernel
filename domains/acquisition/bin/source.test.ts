@@ -27,8 +27,10 @@ const database = `kernel_source_bin_${process.pid}`;
 const template = join(import.meta.dirname, "../../../template");
 const command = join(import.meta.dirname, "source.ts");
 /** The attribution ternary copied from `stop-protected` (decision 0089). */
-const guard = 'trigger: flag("scheduled") ? "cron" : "cli",\n          actor: { type: flag("scheduled") ? "system" : "human" },';
-const unguardedAttribution = 'trigger: "cli",\n          actor: { type: "human" },';
+/** The attribution ternary in `common` (decision 0089). `as const` is the type, not the guard. */
+const guard =
+  'trigger: flag("scheduled") ? ("cron" as const) : ("cli" as const),\n      actor: { type: flag("scheduled") ? ("system" as const) : ("human" as const) },';
+const unguardedAttribution = 'trigger: "cli" as const,\n      actor: { type: "human" as const },';
 /** Person lines stay off scheduled reports; removing this prints them again. */
 const peopleGuard = "const peopleDetail = !flag(\"scheduled\");";
 const unguardedPeople = "const peopleDetail = true;";

@@ -69,8 +69,13 @@ A blank find yields no set that can be completed.
 It may set aside, apply a predicate, and seal — those stay inside. It may
 complete only when the host named `surface.completeCeiling` (a count of
 completions) and the members still to complete do not exceed it. Absent the
-ceiling: refuse, "a surface does not spend." The terminal is not under that
-ceiling: the hand is there.
+ceiling: refuse that the instance names no completeCeiling. Over the
+ceiling: refuse naming both numbers — how many remain, what the ceiling
+is — and refuse the completion whole; it does not truncate. The same
+check runs at a live find when the host named a ceiling: more included
+than the ceiling keeps no set, so the operator learns before filtering.
+The terminal is not under that ceiling for `--complete`: the hand is
+there and names `--max-people`.
 
 **Several seals from one set are the sub-lists.** A member already named by
 a sealed list is not offered to the next seal. Removing someone from an
@@ -88,6 +93,11 @@ constitute from included members that have a `personId`.
   entered the set.
 - A surface that names how much to spend, or that opens a live find.
 - Editing a sealed list to drop a member.
+- Completing one set in several surface runs under a ceiling (paying for
+  1000 of 1500, then the rest): the completion refuses whole when more
+  members remain than the ceiling. Sub-lists are seals after completion,
+  not a way to stage spend. A set larger than the ceiling is completed
+  from a terminal, or found smaller.
 
 ## Would reverse it
 

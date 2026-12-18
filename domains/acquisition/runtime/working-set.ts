@@ -125,6 +125,11 @@ async function mustRead(db: Database, key: string): Promise<WorkingSetRead> {
   return set;
 }
 
+/** Drops a set and its members. Used when a find refuses under the host ceiling. */
+export async function dropWorkingSet(db: Database, key: string): Promise<void> {
+  await db.delete(workingSet).where(eq(workingSet.key, key.trim()));
+}
+
 /**
  * Members inserted together share one createdAt. The find's sourcing_result
  * order is the order people were examined — that is what a reader expects.

@@ -38,6 +38,10 @@
           "status": { "type": "string", "enum": ["running", "succeeded", "partial", "failed", "cancelled"] },
           "actorType": { "type": "string", "enum": ["human", "agent", "system"] },
           "actorId": { "type": ["string", "null"] },
+          "actorLabel": {
+            "type": ["string", "null"],
+            "description": "Operator email at the act when the host named the email scope and the token carried it (0099). Not identity; actorId stays the sub. Null otherwise."
+          },
           "dryRun": { "type": "boolean" },
           "startedAt": { "type": "string", "format": "date-time" },
           "finishedAt": { "type": ["string", "null"], "format": "date-time" },

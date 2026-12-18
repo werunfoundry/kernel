@@ -275,12 +275,13 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
       return {
         status: 200,
         body: {
-          runs: rows.map(({ id, processKey: key, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary }) => ({
+          runs: rows.map(({ id, processKey: key, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary }) => ({
             id,
             processKey: key,
             status,
             actorType,
             actorId,
+            actorLabel,
             dryRun,
             startedAt,
             finishedAt,
@@ -297,8 +298,8 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
     handler: async ({ db }, { params }) => {
       const [r] = await db.select().from(run).where(eq(run.id, uuid(params.id, "the run id")));
       if (!r) return { status: 404, body: { refused: "no such run" } };
-      const { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary } = r;
-      return { status: 200, body: { id, processKey, status, actorType, actorId, dryRun, startedAt, finishedAt, error, summary } };
+      const { id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary } = r;
+      return { status: 200, body: { id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary } };
     },
   },
   {
@@ -564,6 +565,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
         trigger: "surface",
         renderedSubject: b.renderedSubject,
         renderedBody: b.renderedBody,
+        ...(claims.email ? { actorLabel: claims.email } : {}),
       });
       if (!decided.ok) return { status: 422, body: { refused: decided.refused, runId } };
       const [approved] = await draftsOf(db, eq(draft.id, draftId));
@@ -599,6 +601,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
         processKey: "acquisition.draft.drop",
         trigger: "surface",
         actor: { type: "human", id: by },
+        ...(claims.email ? { actorLabel: claims.email } : {}),
         dryRun: false,
       });
       try {
@@ -638,6 +641,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           dryRun: true,
           trigger: "surface",
           actor: { type: "human", id: claims.sub },
+          ...(claims.email ? { actorLabel: claims.email } : {}),
           ...(b.limit !== undefined ? { query: { limit: integer(b.limit, "limit", 1) } } : {}),
           ...(b.perCompany !== undefined ? { peoplePerCompany: integer(b.perCompany, "perCompany", 1) } : {}),
         },
@@ -683,6 +687,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
         selection,
         by: claims.sub,
         trigger: "surface",
+        ...(claims.email ? { actorLabel: claims.email } : {}),
       });
       return { status: 201, body: { runId: r.runId, key, members: r.members, constituted: r.constituted } };
     },
@@ -746,6 +751,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           dryRun: b.live !== true,
           trigger: "surface",
           actor: { type: "human", id: claims.sub },
+          ...(claims.email ? { actorLabel: claims.email } : {}),
         },
       );
       return {
@@ -811,6 +817,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           dryRun: b.live !== true,
           trigger: "surface",
           actor: { type: "human", id: claims.sub },
+          ...(claims.email ? { actorLabel: claims.email } : {}),
         });
       } catch (error) {
         const message = (error as Error).message;
@@ -886,6 +893,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           dryRun: !live,
           trigger: "surface",
           actor: { type: "human", id: claims.sub },
+          ...(claims.email ? { actorLabel: claims.email } : {}),
           fromList: {
             listKey,
             experimentId,

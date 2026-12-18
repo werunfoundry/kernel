@@ -147,6 +147,8 @@ export interface EnrolRequest {
   dryRun: boolean;
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
+  /** Verified operator label on attested acts (0099). */
+  actorLabel?: string;
 }
 
 export interface Enrolled {
@@ -391,6 +393,7 @@ export async function enrol(deps: EnrolDeps, request: EnrolRequest): Promise<Enr
     processKey: `acquisition.enrol.${request.sequenceKey}`,
     trigger: request.trigger,
     actor: request.actor,
+    ...(request.actorLabel ? { actorLabel: request.actorLabel } : {}),
     dryRun: request.dryRun,
   });
   const ctx: CallContext = open.context;

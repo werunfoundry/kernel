@@ -18,6 +18,11 @@
 > approve is no longer the only person's verb on the surface. Five more
 > open under the same attestation; sourcing live and enrolment that names
 > only the list stay refused.
+>
+> Superseded in part by [0099](0099-a-run-keeps-an-operator-label-beside-actor-id.md):
+> "no column beside the three" still holds for attribution on the action.
+> The run row may keep a verified operator label beside `actorId`; that
+> label is not a fourth attribution key.
 
 Supersedes in part [0087](0087-a-surface-keeps-the-two-moments-of-a-persons-act.md).
 The proof of an attended exchange, on a surface that is not a terminal, is no

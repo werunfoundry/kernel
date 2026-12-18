@@ -63,6 +63,8 @@ export interface DraftRequest {
   dryRun: boolean;
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
+  /** Verified operator label on attested acts (0099). */
+  actorLabel?: string;
 }
 
 export interface DraftReport {
@@ -84,7 +86,13 @@ export async function draftFromList(db: Database, fingerprints: Fingerprinter, r
   if (!t) throw new Error(`no template ${request.templateId} is on record`);
   if (t.experimentId !== request.experimentId) throw new Error(`the template ${request.templateId} belongs to another experiment`);
 
-  const open = await openRun(db, { processKey: "acquisition.draft", trigger: request.trigger, actor: request.actor, dryRun: request.dryRun });
+  const open = await openRun(db, {
+    processKey: "acquisition.draft",
+    trigger: request.trigger,
+    actor: request.actor,
+    ...(request.actorLabel ? { actorLabel: request.actorLabel } : {}),
+    dryRun: request.dryRun,
+  });
   const report: DraftReport = { runId: open.id, dryRun: request.dryRun, status: "succeeded", drafted: [], skipped: [] };
   try {
     for (const member of list.members) {

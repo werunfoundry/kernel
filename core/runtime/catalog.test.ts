@@ -112,8 +112,9 @@ describe("catalog guard", { skip: base ? false : "TEST_DATABASE_URL is not set" 
     await reset();
     const root = instanceRoot();
     await withDb(async (client, db) => {
-      await applyCoreThrough("0005_surface_trigger", client);
-      await recordHashes(client, "0005_surface_trigger");
+      // Through the latest core tag — a new migration must update this string.
+      await applyCoreThrough("0006_melodic_mach_iv", client);
+      await recordHashes(client, "0006_melodic_mach_iv");
       const result = await checkCatalog(db, { root, layers: ["core"] });
       assert.equal(result.ok, true, result.ok ? "" : result.message);
     });
@@ -138,15 +139,17 @@ describe("catalog guard", { skip: base ? false : "TEST_DATABASE_URL is not set" 
     const root = instanceRoot();
     await withDb(async (client, db) => {
       // SQL only through 0004: trigger_kind has no `surface`. Bookkeeping lies
-      // that 0005's hash is present — the row-count / hash trap.
+      // that every later hash is present — the row-count / hash trap — so the
+      // enum check is what fires, not a pending 0006.
       await applyCoreThrough("0004_common_gladiator", client);
       await recordHashes(client, "0004_common_gladiator");
-      const surface = journalHashes(coreFolder).find((e) => e.tag === "0005_surface_trigger");
-      assert.ok(surface);
-      await client.query("insert into drizzle.__migrations_core (hash, created_at) values ($1, $2)", [
-        surface.hash,
-        surface.when,
-      ]);
+      for (const entry of journalHashes(coreFolder)) {
+        if (entry.tag <= "0004_common_gladiator") continue;
+        await client.query("insert into drizzle.__migrations_core (hash, created_at) values ($1, $2)", [
+          entry.hash,
+          entry.when,
+        ]);
+      }
 
       const result = await checkCatalog(db, { root, layers: ["core"] });
       assert.equal(result.ok, false);

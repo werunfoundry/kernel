@@ -229,6 +229,18 @@ export interface InstanceManifest {
    * without this section.
    */
   fingerprints?: FingerprintVersions;
+
+  /** What a surface may do that it otherwise may not (decision 0100). */
+  surface?: SurfaceAllowance;
+}
+
+export interface SurfaceAllowance {
+  /**
+   * The most a surface may ask to be paid for in one call, as a whole
+   * number of subjects. Left out, a surface spends nothing. The instance
+   * names it; no call can raise it, and a terminal is not held to it.
+   */
+  completeCeiling?: number;
 }
 
 export interface FingerprintVersions {

@@ -755,7 +755,7 @@ describe("an attested approve (0093–0095)", { skip: base ? false : "TEST_DATAB
     const jwt = await sign();
     const spend = await attested("/v1/source", { maxAge: 60, maxPeople: 1, live: true }, jwt);
     assert.equal(spend.status, 422);
-    assert.equal(((await spend.json()) as { refused: string }).refused, "a surface does not spend");
+    assert.equal(((await spend.json()) as { refused: string }).refused, "a surface does not spend: the instance names no completeCeiling");
     assert.equal((await rows("select count(*)::int as n from core.run where process_key like 'acquisition.source%'"))[0].n, 0);
 
     const listOnly = await attested(

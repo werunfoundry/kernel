@@ -31,8 +31,9 @@ import type { Completion, Enrichment } from "@werunfoundry/relations/contracts/e
 import type { PeopleSource } from "@werunfoundry/relations/contracts/people-source";
 
 import type { ProtectedAccount, TargetCompany, TargetList } from "../contracts/target-list.js";
-import type { SourceRequest } from "./source.js";
-import { addressesElsewhere, companiesWanted, source, sourcingRunSummary } from "./source.js";
+import type { CompleteRequest, SourceRequest } from "./source.js";
+import { addressesElsewhere, companiesWanted, completeWorkingSet, source, sourcingRunSummary } from "./source.js";
+import { applyPredicate, constituteFromWorkingSet, listWorkingSets, Refused, setAside } from "./working-set.js";
 
 const base = process.env.TEST_DATABASE_URL;
 const database = `kernel_source_${process.pid}`;
@@ -79,6 +80,8 @@ interface Someone {
   id: string;
   handle: string;
   name: string;
+  /** The title the people source shows; absent shows none. */
+  title?: string;
   /** What completion finds for them; absent finds nothing. */
   email?: string;
   /** An address the people source itself returns, before completion. */
@@ -97,6 +100,8 @@ const world = {
   failing: new Set<string>(),
   /** How the next completion fails, if it does. */
   completionError: undefined as undefined | "unavailable" | "invalid",
+  /** Handles whose completion the provider is down for, whatever `completionError` says. */
+  downFor: new Set<string>(),
   searched: [] as string[],
   completed: [] as string[],
   crmCalls: 0,
@@ -136,7 +141,7 @@ const peopleSource: PeopleSource = {
             ...(p.known ? [{ kind: "email", value: p.known }] : []),
           ],
         },
-        display: { fullName: p.name },
+        display: { fullName: p.name, ...(p.title ? { title: p.title } : {}) },
       })),
     });
   },
@@ -150,7 +155,7 @@ const enrichment: Enrichment = {
     const handle = identity.keys.find((k) => k.kind === "social_profile_handle")?.value ?? "";
     if (ctx.dryRun) return { ok: true, simulated: true, value: { found: false, asOf: NOW.toISOString() } };
     world.completed.push(handle);
-    const failure = world.completionError;
+    const failure = world.downFor.has(handle) ? "unavailable" : world.completionError;
     if (failure === "unavailable") return { ok: false, error: { code: "unavailable", message: "job job-42 (\"kernel run x\") was submitted and may have spent credits", retryable: false } };
     if (failure === "invalid") return { ok: false, error: { code: "invalid", message: "not a profile URL", retryable: false } };
     const someone = [...world.people.values()].flat().find((p) => p.handle === handle);
@@ -249,7 +254,7 @@ const forgetRegister = () => client.query("set session_replication_role = replic
 const kept = (r: Awaited<ReturnType<typeof run>>) => r.looked.filter((l) => l.outcome === "kept").map((l) => l.person?.keys.find((k) => k.kind === "email")?.value);
 
 beforeEach(async () => {
-  if (client) await client.query("truncate acquisition.sourcing_result, relations.person, relations.company, core.run cascade");
+  if (client) await client.query("truncate acquisition.working_set, acquisition.sourcing_result, relations.list, relations.person, relations.company, core.run cascade");
   world.candidates = [{ domain: "open.example.com", attributes: {} }];
   world.protected = [{ domain: "customer.example.org", reason: "customer" }];
   world.people = new Map([
@@ -265,6 +270,7 @@ beforeEach(async () => {
   world.crmPeople = new Set();
   world.failing = new Set();
   world.completionError = undefined;
+  world.downFor = new Set();
   world.searched = [];
   world.completed = [];
   world.crmCalls = 0;
@@ -530,7 +536,7 @@ describe("what is paid for", { skip: base ? false : "TEST_DATABASE_URL is not se
     const r = await run({ want: ["social_profile_id"] });
     assert.deepEqual([r.peopleTaken, r.completions], [2, 0]);
     // A fresh cursor: otherwise the second run skips what the first examined (0043).
-    await client.query("truncate acquisition.sourcing_result");
+    await client.query("truncate acquisition.sourcing_result cascade");
     const paid = await run();
     assert.deepEqual([paid.peopleTaken, paid.completions], [2, 2]);
   });
@@ -760,5 +766,335 @@ describe("a kept person is at the company that was targeted (decision 0045)", { 
     world.people.set("open.example.com", [{ id: "405", handle: "mo", name: "Mo", email: "mo@elsewhere.example.net" }]);
     await run();
     assert.deepEqual((await client.query("select domain from relations.company")).rows, []);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* The working set (decision 0100)                                             */
+/* -------------------------------------------------------------------------- */
+
+describe("the working set: find, then complete (decision 0100)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  const complete = (over: Partial<CompleteRequest> = {}) =>
+    completeWorkingSet(
+      { db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW },
+      { key: "q3", maxPeople: 10, want: ["email"], protectedMaxAgeMinutes: 60, dryRun: false, trigger: "cli", actor: { type: "human", id: "an operator" }, ...over },
+    );
+  const members = async (key = "q3") =>
+    (
+      await client.query(
+        `select m.id, m.status, m.reason, m.person_id, m.completed_run_id, m.sealed_in_list_id, r.display->>'fullName' as name, r.display->>'title' as title
+           from acquisition.working_set_member m
+           join acquisition.working_set s on s.id = m.working_set_id
+           join acquisition.sourcing_result r on r.id = m.sourcing_result_id
+          where s.key = $1 order by r.created_at, r.id`,
+        [key],
+      )
+    ).rows as { id: string; status: string; reason: string | null; person_id: string | null; completed_run_id: string | null; sealed_in_list_id: string | null; name: string; title: string | null }[];
+  const runsOf = async (processKey: string) => Number((await client.query("select count(*) from core.run where process_key = $1", [processKey])).rows[0].count);
+
+  beforeEach(() => {
+    world.people = new Map([
+      [
+        "open.example.com",
+        [
+          { id: "101", handle: "ada", name: "Ada", title: "Head of Sales", email: "ada@open.example.com" },
+          { id: "102", handle: "bo", name: "Bo", title: "Engineer", email: "bo@open.example.com" },
+        ],
+      ],
+    ]);
+  });
+
+  it("writes everyone past the free exclusions as found, pays for nothing, and makes the set of them, included", async () => {
+    world.people.get("open.example.com")!.push({ id: "104", handle: "eve", name: "Eve", known: "eve@customer.example.org", email: "eve@customer.example.org" });
+    const r = await run({ find: { key: "q3", description: "a first look" } });
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.deepEqual(world.completed, [], "a find paid for a completion");
+    assert.equal(r.completions, 0);
+    assert.deepEqual(await recorded(), [], "a find recorded a person");
+    assert.deepEqual(await outcomes(r.runId), [
+      { pass: "person", outcome: "found", has_person: false },
+      { pass: "person", outcome: "found", has_person: false },
+      { pass: "person", outcome: "protected", has_person: false },
+    ]);
+    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0 });
+    assert.deepEqual(
+      (await members()).map((m) => [m.name, m.title, m.status, m.person_id, m.completed_run_id]),
+      [
+        ["Ada", "Head of Sales", "included", null, null],
+        ["Bo", "Engineer", "included", null, null],
+      ],
+    );
+    assert.equal((await runRow(r.runId)).summary?.found, 2);
+  });
+
+  it("advances the cursor: what a live find examined, a later run does not ask about again", async () => {
+    await run({ find: { key: "q3" } });
+    world.searched = [];
+    const again = await run();
+    assert.equal(again.companyPass.skippedAsExamined, 1);
+    assert.deepEqual(world.searched, []);
+  });
+
+  it("makes no set on a dry find, and its rows count for no cursor", async () => {
+    const r = await run({ find: { key: "q3" }, dryRun: true });
+    assert.deepEqual((await outcomes(r.runId)).map((o) => o.outcome), ["found", "found"]);
+    assert.equal(r.workingSet, undefined);
+    assert.deepEqual((await client.query("select key from acquisition.working_set")).rows, []);
+    world.searched = [];
+    await run();
+    assert.deepEqual(world.searched, ["open.example.com"], "a dry find advanced the cursor");
+  });
+
+  it("leaves the company pass as it is: a protected company is excluded before its people are looked up", async () => {
+    world.candidates.push({ domain: "customer.example.org", attributes: {} });
+    world.people.set("customer.example.org", [{ id: "201", handle: "cy", name: "Cy", email: "cy@customer.example.org" }]);
+    const r = await run({ find: { key: "q3" } });
+    assert.ok(!world.searched.includes("customer.example.org"));
+    assert.equal(r.looked.find((l) => l.company.domain === "customer.example.org")?.outcome, "protected");
+    assert.equal(r.workingSet?.included, 2);
+  });
+
+  it("refuses a key already taken, live or dry, before a run is opened", async () => {
+    await run({ find: { key: "q3" } });
+    const before = await runsOf("acquisition.source");
+    for (const dryRun of [false, true]) {
+      await assert.rejects(run({ find: { key: " q3 " }, dryRun }), (e: Error) => e instanceof Refused && /a working set q3 already exists/.test(e.message));
+    }
+    assert.equal(await runsOf("acquisition.source"), before);
+  });
+
+  it("refuses a live find when included exceeds the host ceiling, names both numbers, and keeps no set", async () => {
+    await assert.rejects(
+      run({ find: { key: "q3" }, completeCeiling: 1 }),
+      (e: Error) => e instanceof Refused && /2 members of working set q3 would be included.*host ceiling of 1 completions; the set was not kept/.test(e.message),
+    );
+    assert.deepEqual((await client.query("select key from acquisition.working_set")).rows, []);
+  });
+
+  it("applies a predicate given at the door: who does not meet it is in the set, set aside, with why", async () => {
+    const r = await run({ find: { key: "q3", predicate: { titleContains: "sales" } } });
+    assert.deepEqual(r.workingSet, { key: "q3", included: 1, setAside: 1 });
+    assert.deepEqual(
+      (await members()).map((m) => [m.name, m.status, m.reason]),
+      [
+        ["Ada", "included", null],
+        ["Bo", "set_aside", 'set aside by the predicate: the title "Engineer" does not contain "sales"'],
+      ],
+    );
+    assert.deepEqual((await client.query("select predicates from acquisition.working_set")).rows[0].predicates, [{ titleContains: "sales" }]);
+  });
+
+  it("refuses a predicate it does not evaluate, before a run is opened", async () => {
+    await assert.rejects(run({ find: { key: "q3", predicate: { titleMatches: ".*" } as never } }), (e: Error) => e instanceof Refused && /titleMatches is not a predicate this domain evaluates/.test(e.message));
+    assert.equal(await runsOf("acquisition.source"), 0);
+  });
+
+  it("applies a predicate after the find, as at the door, and keeps it on the set after the others", async () => {
+    await run({ find: { key: "q3", predicate: { companyDomainIs: "open.example.com" } } });
+    const r = await applyPredicate(db, { key: "q3", predicate: { titleContains: "head" }, by: "an operator", trigger: "cli" });
+    assert.deepEqual([r.setAside, r.included], [1, 1]);
+    assert.deepEqual((await members()).map((m) => m.status), ["included", "set_aside"]);
+    assert.deepEqual((await client.query("select predicates from acquisition.working_set")).rows[0].predicates, [{ companyDomainIs: "open.example.com" }, { titleContains: "head" }]);
+    assert.deepEqual((await client.query("select actor_type, actor_id from core.run where process_key = 'acquisition.working_set.predicate'")).rows, [{ actor_type: "human", actor_id: "an operator" }]);
+  });
+
+  it("refuses to set aside without a reason in words, and writes nothing", async () => {
+    await run({ find: { key: "q3" } });
+    const [, bo] = await members();
+    for (const reason of [undefined, "", "   ", "—!? 42"]) {
+      await assert.rejects(setAside(db, { key: "q3", memberIds: [bo!.id], reason, by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /with a reason, in words/.test(e.message));
+    }
+    assert.deepEqual((await members()).map((m) => m.status), ["included", "included"]);
+    assert.equal(await runsOf("acquisition.working_set.set_aside"), 0);
+  });
+
+  it("is refused by the schema too: a member set aside without a reason in words does not exist", async () => {
+    // The counter-check of the guard above: with the runtime's check out of the way, the table still refuses.
+    await run({ find: { key: "q3" } });
+    const [, bo] = await members();
+    for (const reason of [null, "  ", "42 !"]) {
+      await assert.rejects(
+        client.query("update acquisition.working_set_member set status = 'set_aside', reason = $2 where id = $1", [bo!.id, reason]),
+        /working_set_member_set_aside_has_reason/,
+      );
+    }
+  });
+
+  it("sets aside with a reason, in a person's run, and says who", async () => {
+    await run({ find: { key: "q3" } });
+    const [, bo] = await members();
+    const r = await setAside(db, { key: "q3", memberIds: [bo!.id], reason: "  met at a conference last week ", by: "an operator", trigger: "cli" });
+    assert.equal(r.setAside, 1);
+    assert.deepEqual((await members()).map((m) => [m.status, m.reason]), [
+      ["included", null],
+      ["set_aside", "met at a conference last week"],
+    ]);
+    assert.deepEqual((await client.query("select actor_type, actor_id from acquisition.working_set_member where id = $1", [bo!.id])).rows, [{ actor_type: "human", actor_id: "an operator" }]);
+  });
+
+  it("completes without the company pass: no candidates read, no people searched, and a company the find examined is completed all the same", async () => {
+    await run({ find: { key: "q3" } });
+    world.searched = [];
+    // Were the company pass run, it would fail here; were the cursor read, it would skip open.example.com.
+    world.failing.add("candidates");
+    const r = await complete();
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.deepEqual(world.searched, [], "the people source was asked again");
+    assert.deepEqual(world.completed, ["ada", "bo"]);
+    assert.deepEqual(await recorded(), ["ada@open.example.com", "bo@open.example.com"]);
+    assert.equal(r.companyPass.examined, 0);
+    const ids = (await client.query("select id, email from relations.person order by email")).rows as { id: string; email: string }[];
+    assert.deepEqual(
+      (await members()).map((m) => [m.person_id, m.completed_run_id]),
+      ids.map((p) => [p.id, r.runId]),
+    );
+    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2 });
+    assert.equal((await client.query("select process_key from core.run where id = $1", [r.runId])).rows[0].process_key, "acquisition.working_set.complete");
+  });
+
+  it("completes only members still included and not yet completed: never twice, never one set aside", async () => {
+    await run({ find: { key: "q3" } });
+    const [, bo] = await members();
+    await setAside(db, { key: "q3", memberIds: [bo!.id], reason: "not this quarter", by: "an operator", trigger: "cli" });
+    await complete();
+    assert.deepEqual(world.completed, ["ada"]);
+    await assert.rejects(complete(), (e: Error) => e instanceof Refused && /no member of working set q3 is included and still to complete/.test(e.message));
+    assert.deepEqual(world.completed, ["ada"], "a member was paid for twice");
+  });
+
+  it("refuses the completion whole when more members are to complete than it may pay for, before a run is opened", async () => {
+    await run({ find: { key: "q3" } });
+    await assert.rejects(complete({ maxPeople: 1 }), (e: Error) => e instanceof Refused && /2 members of working set q3 are included and still to complete, more than the 1/.test(e.message));
+    assert.deepEqual(world.completed, []);
+    assert.equal(await runsOf("acquisition.working_set.complete"), 0);
+  });
+
+  it("reads protection as it stands now, and pays for no member whose company became protected", async () => {
+    await run({ find: { key: "q3" } });
+    world.protected.push({ domain: "open.example.com", reason: "customer" });
+    const r = await complete();
+    assert.deepEqual(world.completed, []);
+    assert.deepEqual(r.looked.map((l) => [l.outcome, l.detail]), [
+      ["protected", "its company is protected now; not completed"],
+      ["protected", "its company is protected now; not completed"],
+    ]);
+    assert.deepEqual(r.protectionHits, [], "a member's company swelled what an entry excluded among candidates (0057)");
+    assert.deepEqual((await members()).map((m) => [m.completed_run_id, m.person_id]), [
+      [r.runId, null],
+      [r.runId, null],
+    ]);
+  });
+
+  it("leaves a member the provider stopped on to complete again, and marks the one it answered for", async () => {
+    await run({ find: { key: "q3" } });
+    world.completionError = "unavailable";
+    const r = await complete();
+    assert.equal(r.status, "failed");
+    assert.deepEqual((await members()).map((m) => m.completed_run_id), [null, null]);
+    world.completionError = undefined;
+    await complete();
+    assert.deepEqual(world.completed, ["ada", "ada", "bo"]);
+  });
+
+  it("marks nothing and records nobody on a dry completion", async () => {
+    await run({ find: { key: "q3" } });
+    const r = await complete({ dryRun: true });
+    assert.deepEqual(world.completed, []);
+    assert.deepEqual(r.looked.map((l) => l.outcome), ["simulated", "simulated"]);
+    assert.deepEqual((await members()).map((m) => m.completed_run_id), [null, null]);
+  });
+});
+
+describe("a list from a working set (decision 0100)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  const complete = (over: Partial<CompleteRequest> = {}) =>
+    completeWorkingSet(
+      { db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW },
+      { key: "q3", maxPeople: 10, want: ["email"], protectedMaxAgeMinutes: 60, dryRun: false, trigger: "cli", actor: { type: "human", id: "an operator" }, ...over },
+    );
+  const memberIds = async () =>
+    (await client.query("select m.id, m.sealed_in_list_id from acquisition.working_set_member m join acquisition.sourcing_result r on r.id = m.sourcing_result_id order by r.created_at, r.id")).rows as { id: string; sealed_in_list_id: string | null }[];
+  const listOf = async (key: string) =>
+    (await client.query("select l.id, l.query, l.sealed_at is not null as sealed, array(select person_id from relations.list_member where list_id = l.id order by person_id) as people from relations.list l where key = $1", [key])).rows[0] as
+      | { id: string; query: Record<string, unknown>; sealed: boolean; people: string[] }
+      | undefined;
+  const personId = async (email: string) => (await client.query("select id from relations.person where email = $1", [email])).rows[0].id as string;
+
+  beforeEach(() => {
+    world.people = new Map([
+      [
+        "open.example.com",
+        [
+          { id: "101", handle: "ada", name: "Ada", title: "Head of Sales", email: "ada@open.example.com" },
+          { id: "102", handle: "bo", name: "Bo", title: "Head of Product", email: "bo@open.example.com" },
+          { id: "103", handle: "cy", name: "Cy", title: "Engineer", email: "cy@open.example.com" },
+        ],
+      ],
+    ]);
+  });
+
+  it("seals the included members a completion recorded, copies where they came from into the list's query, and marks them sealed", async () => {
+    await run({ find: { key: "q3" } });
+    await applyPredicate(db, { key: "q3", predicate: { titleContains: "head" }, by: "an operator", trigger: "cli" });
+    await complete();
+    const [, , cy] = await memberIds();
+    const r = await constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" });
+    assert.equal(r.members, 2);
+    const made = await listOf("october");
+    const [ada, bo] = [await personId("ada@open.example.com"), await personId("bo@open.example.com")];
+    assert.equal(made?.sealed, true);
+    assert.deepEqual(made?.people, [ada, bo].sort());
+    assert.deepEqual(made?.query, {
+      from: "acquisition.working_set",
+      key: "q3",
+      predicates: [{ titleContains: "head" }],
+      setAside: [{ member: cy!.id, reason: 'set aside by the predicate: the title "Engineer" does not contain "head"' }],
+      included: [ada, bo],
+    });
+    assert.deepEqual((await memberIds()).map((m) => m.sealed_in_list_id), [made!.id, made!.id, null]);
+  });
+
+  it("makes a second list of only what the first did not seal, and refuses a seal with nobody left", async () => {
+    await run({ find: { key: "q3" } });
+    const [, , cy] = await memberIds();
+    await setAside(db, { key: "q3", memberIds: [cy!.id], reason: "an engineer, not a buyer", by: "an operator", trigger: "cli" });
+    // The provider is down for Bo: Ada alone is recorded, and sealed first.
+    world.downFor.add("bo");
+    assert.equal((await complete()).status, "partial");
+    const first = await constituteFromWorkingSet(db, { key: "q3", listKey: "first", by: "an operator", trigger: "cli" });
+    assert.equal(first.members, 1);
+    world.downFor.clear();
+    await complete();
+    const second = await constituteFromWorkingSet(db, { key: "q3", listKey: "second", by: "an operator", trigger: "cli" });
+    assert.equal(second.members, 1);
+    assert.deepEqual((await listOf("first"))?.people, [await personId("ada@open.example.com")]);
+    assert.deepEqual((await listOf("second"))?.people, [await personId("bo@open.example.com")]);
+    await assert.rejects(constituteFromWorkingSet(db, { key: "q3", listKey: "third", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /no member of working set q3 is included, recorded by a completion, and not yet sealed/.test(e.message));
+    assert.equal(await listOf("third"), undefined);
+  });
+
+  it("refuses a list key already taken, and leaves the members unsealed", async () => {
+    await run({ find: { key: "q3" } });
+    await complete();
+    await constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" });
+    await client.query("update acquisition.working_set_member set sealed_in_list_id = null");
+    await assert.rejects(constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /a list october already exists/.test(e.message));
+    assert.deepEqual((await memberIds()).map((m) => m.sealed_in_list_id), [null, null, null]);
+  });
+
+  it("keeps a sealed list as it is: a sealed member cannot be set aside, by the runtime or by the schema", async () => {
+    await run({ find: { key: "q3" } });
+    await complete();
+    await constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" });
+    const [ada] = await memberIds();
+    await assert.rejects(setAside(db, { key: "q3", memberIds: [ada!.id], reason: "changed my mind", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /a sealed list does not change/.test(e.message));
+    await assert.rejects(client.query("update acquisition.working_set_member set status = 'set_aside', reason = 'changed my mind' where id = $1", [ada!.id]), /working_set_member_sealed_is_included/);
+  });
+
+  it("lists the set with what it holds", async () => {
+    await run({ find: { key: "q3", predicate: { titleContains: "head" } } });
+    await complete();
+    await constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" });
+    const [set] = await listWorkingSets(db);
+    assert.deepEqual([set?.key, set?.included, set?.setAside, set?.completed, set?.recorded, set?.sealed], ["q3", 2, 1, 2, 2, 2]);
   });
 });

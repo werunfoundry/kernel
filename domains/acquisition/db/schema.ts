@@ -28,7 +28,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { actorType, experiment, run } from "@werunfoundry/core/db/schema";
-import { company, person } from "@werunfoundry/relations/db/schema";
+import { company, list, person } from "@werunfoundry/relations/db/schema";
 
 export const acquisition = pgSchema("acquisition");
 
@@ -639,6 +639,9 @@ export const sourcingOutcome = acquisition.enum("sourcing_outcome", [
   "unreachable",
   "not_reached",
   "simulated",
+  // Found by a find (0100): free exclusions passed, not completed, a member
+  // of the working set the run made. Recorded nobody; examined all the same.
+  "found",
 ]);
 
 /**
@@ -685,6 +688,13 @@ export const sourcingResult = acquisition.table(
     said: jsonb("said"),
     cost: jsonb("cost"),
 
+    /**
+     * The name and title the people source showed for a person, when it
+     * showed them: for a reader, a working set's predicate, and the person
+     * recorded once completed (0100). Never matched on, never a key.
+     */
+    display: jsonb("display").$type<{ fullName?: string; title?: string }>(),
+
     /** What the outcome is about, stable within a run: the person's keys, or the company's. */
     subject: text("subject").notNull(),
 
@@ -700,6 +710,125 @@ export const sourcingResult = acquisition.table(
     check("sourcing_result_pass_check", sql`${t.pass} in ('company', 'person')`),
     /** A company-pass row is about a whole company: no person. */
     check("sourcing_result_company_pass_check", sql`${t.pass} = 'person' or ${t.person} is null`),
+  ],
+);
+
+/**
+ * A working set (decision 0100): the people a find examined, kept together
+ * under a key until some of them are sealed into a list. An object of its
+ * own, not the run with operations on it: `sourcing_result` is what the pass
+ * observed, and editing it would rewrite the audit.
+ *
+ * Made only by a live find, in the run whose rows its members name. A dry
+ * find makes none, so nothing a rehearsal saw can be completed.
+ */
+export const workingSet = acquisition.table(
+  "working_set",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    key: text("key").notNull(),
+    description: text("description"),
+
+    /**
+     * The find that made it, whose `found` rows its members name. Restrict:
+     * deleting the run would take the rows from under the set.
+     */
+    findRunId: uuid("find_run_id")
+      .notNull()
+      .references(() => run.id, { onDelete: "restrict" }),
+
+    /**
+     * The closed predicates applied to it, in order, as the domain evaluated
+     * them (`runtime/working-set.ts`). Null until one is. Each member it set
+     * aside carries its reason; this says what was asked.
+     */
+    predicates: jsonb("predicates").$type<{ titleContains?: string; companyDomainIs?: string }[]>(),
+
+    /** Doctrine 5: who made it. The run is `findRunId`. */
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /** A find replayed with the same key keeps the first set; `readWorkingSet(key)` reads by it. */
+    uniqueIndex("working_set_key_uidx").on(t.key),
+  ],
+);
+
+/** Whether a member goes on to completion and the seal, or was set aside, with why. */
+export const workingSetMemberStatus = acquisition.enum("working_set_member_status", ["included", "set_aside"]);
+
+/**
+ * One person of a working set: a `found` row of the find, and what was
+ * decided about it since (decision 0100). Every person the find examined
+ * past the free exclusions is a member, included or set aside — never
+ * absent: the cursor will not bring them back, and the reason is what says
+ * leaving them out was meant.
+ */
+export const workingSetMember = acquisition.table(
+  "working_set_member",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    /** Cascade: a member is part of its set. */
+    workingSetId: uuid("working_set_id")
+      .notNull()
+      .references(() => workingSet.id, { onDelete: "cascade" }),
+
+    /** The run's observation of the person. Restrict: the set does not lose what it names. */
+    sourcingResultId: uuid("sourcing_result_id")
+      .notNull()
+      .references(() => sourcingResult.id, { onDelete: "restrict" }),
+
+    status: workingSetMemberStatus("status").notNull().default("included"),
+    /** For `set_aside`: why, in words a reader can follow. The check below refuses one without a letter. */
+    reason: text("reason"),
+
+    /**
+     * The completion run that answered for this member, whatever it
+     * concluded: what stops a second completion from paying for them again.
+     * Null until one did. Restrict: the run that paid is the evidence.
+     */
+    completedRunId: uuid("completed_run_id").references(() => run.id, { onDelete: "restrict" }),
+    /**
+     * The person recorded once completion kept them. Restrict: a member is
+     * not quietly deleted from under the set; erasure empties it (0049).
+     */
+    personId: uuid("person_id").references(() => person.id, { onDelete: "restrict" }),
+
+    /**
+     * The sealed list that named this member. A member already sealed is not
+     * offered to the next seal. Restrict: a sealed list is evidence, and
+     * deleting it would offer the member again.
+     */
+    sealedInListId: uuid("sealed_in_list_id").references(() => list.id, { onDelete: "restrict" }),
+
+    /** Doctrine 5: the run that last wrote this row. */
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+    runId: uuid("run_id").references(() => run.id, { onDelete: "set null" }),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * A person is in a set once: the find's write of its members, replayed,
+     * keeps one each. Also serves `membersOf(workingSetId)`.
+     */
+    uniqueIndex("working_set_member_set_result_uidx").on(t.workingSetId, t.sourcingResultId),
+
+    /** Erasure reaches a member by the person it was recorded as. */
+    index("working_set_member_person_idx").on(t.personId),
+
+    /** A member set aside says why, with at least one letter: an empty or punctuation-only reason says nothing. */
+    check("working_set_member_set_aside_has_reason", sql`${t.status} <> 'set_aside' or (${t.reason} is not null and ${t.reason} ~ '[[:alpha:]]')`),
+    /** Only an included member is sealed, and a sealed one is not set aside after. */
+    check("working_set_member_sealed_is_included", sql`${t.sealedInListId} is null or ${t.status} = 'included'`),
+    /** A recorded person came from a completion. */
+    check("working_set_member_person_was_completed", sql`${t.personId} is null or ${t.completedRunId} is not null`),
   ],
 );
 

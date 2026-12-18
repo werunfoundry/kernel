@@ -17,6 +17,17 @@
  *   --scheduled           record the run as the schedule's (`cron` / `system`);
  *                         without it, `cli` / `human` (decision 0089)
  *
+ * A find, then its completion (decision 0100):
+ *
+ *   --find <set>          stop after the free exclusions: pay for nothing, and,
+ *                         live, make working set <set> of everyone found
+ *   --description "<what>"        what the set is for
+ *   --title-contains <text>       a predicate applied at the door: who does
+ *   --company-domain-is <domain>  not meet it is in the set, set aside
+ *   --complete <set>      complete the set's members still included and not
+ *                         yet completed; --max-age and --max-people as above,
+ *                         and more members than --max-people refuses it whole
+ *
  * Exits 0 when the run succeeded, 1 otherwise.
  */
 
@@ -26,8 +37,9 @@ import { join } from "node:path";
 import { boot } from "@werunfoundry/core/runtime/boot";
 import { connect, namedDatabase } from "@werunfoundry/core/runtime/connect";
 
-import type { Looked } from "../runtime/source.js";
-import { source } from "../runtime/source.js";
+import type { Looked, SourceReport } from "../runtime/source.js";
+import { completeWorkingSet, source } from "../runtime/source.js";
+import { Refused } from "../runtime/working-set.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.includes(`--${name}`);
@@ -79,22 +91,54 @@ async function main(): Promise<number> {
   try {
     const limit = Number(value("limit"));
     const perCompany = Number(value("per-company"));
-    let report;
+    const findKey = value("find");
+    const completeKey = value("complete");
+    if (findKey && completeKey) {
+      console.log("source: --find and --complete are two runs: find first, then complete what was kept in the set.");
+      return 1;
+    }
+    const predicate = {
+      ...(value("title-contains") ? { titleContains: value("title-contains")! } : {}),
+      ...(value("company-domain-is") ? { companyDomainIs: value("company-domain-is")! } : {}),
+    };
+    if (!findKey && (Object.keys(predicate).length > 0 || value("description"))) {
+      console.log("source: --description, --title-contains and --company-domain-is describe the set a --find makes; without --find there is none.");
+      return 1;
+    }
+    const deps = { db: connection.db, registry: booted.registry, identity: booted.identity, fingerprints: booted.fingerprints };
+    const hostCeiling = booted.manifest.surface?.completeCeiling;
+    const common = {
+      maxPeople,
+      want: values("want").length ? values("want") : ["email"],
+      protectedMaxAgeMinutes: maxAge,
+      dryRun: !flag("live"),
+      trigger: flag("scheduled") ? ("cron" as const) : ("cli" as const),
+      actor: { type: flag("scheduled") ? ("system" as const) : ("human" as const) },
+    };
+    let report: SourceReport;
     try {
-      report = await source(
-        { db: connection.db, registry: booted.registry, identity: booted.identity, fingerprints: booted.fingerprints },
-        {
-          maxPeople,
-          want: values("want").length ? values("want") : ["email"],
-          protectedMaxAgeMinutes: maxAge,
-          dryRun: !flag("live"),
-          trigger: flag("scheduled") ? "cron" : "cli",
-          actor: { type: flag("scheduled") ? "system" : "human" },
-          ...(limit > 0 ? { query: { limit } } : {}),
-          ...(perCompany > 0 ? { peoplePerCompany: perCompany } : {}),
-        },
-      );
+      report = completeKey
+        ? await completeWorkingSet(deps, { ...common, key: completeKey })
+        : await source(deps, {
+            ...common,
+            ...(typeof hostCeiling === "number" ? { completeCeiling: hostCeiling } : {}),
+            ...(limit > 0 ? { query: { limit } } : {}),
+            ...(perCompany > 0 ? { peoplePerCompany: perCompany } : {}),
+            ...(findKey
+              ? {
+                  find: {
+                    key: findKey,
+                    ...(value("description") ? { description: value("description")! } : {}),
+                    ...(Object.keys(predicate).length > 0 ? { predicate } : {}),
+                  },
+                }
+              : {}),
+          });
     } catch (error) {
+      if (error instanceof Refused) {
+        console.log(`source: ${error.message}. Nothing was paid for.`);
+        return 1;
+      }
       const cause = (error as Error).cause;
       console.log(`source: ${cause instanceof Error ? cause.message : (error as Error).message.split("\n")[0]}`);
       console.log("     have the engine's migrations been applied, and is every contract bound?");
@@ -128,18 +172,23 @@ async function main(): Promise<number> {
         for (const u of p.uncovered) console.log(`      - ${u.customerId}${u.name ? ` (${u.name})` : ""}: ${u.rows} row${u.rows === 1 ? "" : "s"}, no key`);
       }
     }
-    console.log(`  candidates: ${report.candidates}`);
-    const c = report.companyPass;
-    console.log(
-      `  company pass: ${c.survived} of ${c.wanted} wanted survived; ${c.examined} examined; ${c.skippedAsExamined} skipped, examined by an earlier run` +
-        (c.exhausted ? " — the candidates ran out first" : ""),
-    );
-    console.log(`  company pass, before anything was spent — excluded: ${companyExcluded.length}`);
-    for (const o of ["protected", "unreadable_key", "known_to_crm", "unreachable"] as const) list(o, by("company", o));
-    const a = report.avoidedByCompanyPass;
-    console.log(`    spared: ${a.peopleSearches} people searches, and at most ${a.completionsAtMost} completions`);
-    list("not reached, the ceiling came first", by("company", "not_reached"));
-    console.log(`  people searches: ${report.peopleSearches}; people taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+    // A completion runs no company pass: the find examined the companies (0100).
+    if (completeKey) {
+      console.log(`  working set ${completeKey}: members taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+    } else {
+      console.log(`  candidates: ${report.candidates}`);
+      const c = report.companyPass;
+      console.log(
+        `  company pass: ${c.survived} of ${c.wanted} wanted survived; ${c.examined} examined; ${c.skippedAsExamined} skipped, examined by an earlier run` +
+          (c.exhausted ? " — the candidates ran out first" : ""),
+      );
+      console.log(`  company pass, before anything was spent — excluded: ${companyExcluded.length}`);
+      for (const o of ["protected", "unreadable_key", "known_to_crm", "unreachable"] as const) list(o, by("company", o));
+      const a = report.avoidedByCompanyPass;
+      console.log(`    spared: ${a.peopleSearches} people searches, and at most ${a.completionsAtMost} completions`);
+      list("not reached, the ceiling came first", by("company", "not_reached"));
+      console.log(`  people searches: ${report.peopleSearches}; people taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+    }
     // A protected person is excluded before paying when an address the
     // people source gave is protected, after completion when one it added is.
     const protectedBefore = by("person", "protected").filter((l) => /not completed/.test(l.detail));
@@ -154,7 +203,20 @@ async function main(): Promise<number> {
     list("known_to_crm", by("person", "known_to_crm"), true);
     list("opted_out", by("person", "opted_out"), true);
     for (const o of ["incomplete", "unreachable", "not_reached", "simulated"] as const) list(o, by("person", o), true);
-    console.log(`  ${report.dryRun ? "would keep" : "kept"}: ${kept.length}`);
+    if (findKey) {
+      list("found, not completed", by("person", "found"), true);
+      const w = report.workingSet;
+      console.log(w ? `  working set ${w.key}: ${w.included} included, ${w.setAside} set aside` : "  dry run — no working set was made");
+      if (typeof hostCeiling === "number") {
+        console.log(`  host completeCeiling: ${hostCeiling}${w && w.included > hostCeiling ? " — more included than the ceiling; a surface cannot complete this set" : ""}`);
+      }
+    } else {
+      console.log(`  ${report.dryRun ? "would keep" : "kept"}: ${kept.length}`);
+    }
+    if (completeKey && report.workingSet) {
+      const w = report.workingSet;
+      console.log(`  working set ${w.key}: ${w.completed ?? 0} answered for by this run; ${w.included} included, ${w.setAside} set aside`);
+    }
     if (peopleDetail) {
       for (const l of kept) {
         const said = l.said?.map((s) => `${s.key.value} ${s.status}`).join(", ");

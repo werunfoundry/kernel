@@ -157,7 +157,12 @@ async function someone(): Promise<string> {
   await client.query("insert into acquisition.draft (experiment_id, person_id, step, rendered_body) values ($1, $2, 1, 'Hello')", [e, id]);
   await client.query("insert into acquisition.person_state (person_id, stage, at, actor_type, actor_id, run_id) values ($1, 'engaged', now(), 'human', 'an operator', $2)", [id, human]);
   await client.query("insert into acquisition.enrolment (person_id, sequence_key, channel, idempotency_key, provider, actor_type) values ($1, 's', 'email', 'k', 'memory', 'system')", [id]);
-  await client.query("insert into acquisition.sourcing_result (run_id, pass, outcome, detail, company, person_id, subject) values ($1, 'person', 'kept', 'd', '{}', $2, 's')", [run, id]);
+  const [{ id: found }] = await rows("insert into acquisition.sourcing_result (run_id, pass, outcome, detail, company, person_id, subject) values ($1, 'person', 'kept', 'd', '{}', $2, 's') returning id", [run, id]);
+  const [{ id: set }] = await rows("insert into acquisition.working_set (key, find_run_id, actor_type) values ('w', $1, 'system') returning id", [run]);
+  await client.query(
+    "insert into acquisition.working_set_member (working_set_id, sourcing_result_id, completed_run_id, person_id, status, reason, actor_type) values ($1, $2, $3, $4, 'set_aside', 'Ada said not now', 'human')",
+    [set, found, run, id],
+  );
   return id;
 }
 
@@ -167,7 +172,7 @@ const total = async (personId: string) =>
       + (select count(*) from relations.relationship where person_id = $1) + (select count(*) from relations.message where person_id = $1)
       + (select count(*) from relations.signal where person_id = $1) + (select count(*) from acquisition.draft where person_id = $1)
       + (select count(*) from acquisition.person_state where person_id = $1) + (select count(*) from acquisition.enrolment where person_id = $1)
-      + (select count(*) from acquisition.sourcing_result where person_id = $1) as n`,
+      + (select count(*) from acquisition.sourcing_result where person_id = $1) + (select count(*) from acquisition.working_set_member where person_id = $1) as n`,
     [personId],
   ))[0].n as string;
 
@@ -258,10 +263,10 @@ describe("erasing a person", { skip: base ? false : "TEST_DATABASE_URL is not se
     const id = await someone();
     const plan = await planErasure(db, [relations, acquisition], id);
     assert.deepEqual(plan.map((s) => `${s.domain}.${s.table}:${s.rows}`), [
-      "acquisition.draft:1", "acquisition.person_state:1", "acquisition.enrolment:1", "acquisition.sourcing_result:1", "acquisition.enrolment_skip:0",
+      "acquisition.draft:1", "acquisition.person_state:1", "acquisition.enrolment:1", "acquisition.sourcing_result:1", "acquisition.working_set_member:1", "acquisition.enrolment_skip:0",
       "relations.list_member:1", "relations.relationship:1", "relations.message:1", "relations.touch:1", "relations.signal:1", "relations.person:1",
     ]);
-    assert.equal(await total(id), "9");
+    assert.equal(await total(id), "10");
   });
 
   it("takes the person's own row last, in whatever order its domain lists it", async () => {
@@ -277,6 +282,11 @@ describe("erasing a person", { skip: base ? false : "TEST_DATABASE_URL is not se
     assert.equal(await total(id), "0");
     assert.equal((await rows("select count(*)::int as n from relations.person"))[0].n, 0);
     assert.equal((await rows("select count(*)::int as n from acquisition.sourcing_result"))[0].n, 1, "the run's history stays, naming nobody (0049)");
+    assert.deepEqual(
+      await rows("select person_id, status, reason from acquisition.working_set_member"),
+      [{ person_id: null, status: "set_aside", reason: "erased (decision 0049); the status stands" }],
+      "the set's member stays, without who, and without a reason that may name them (0100)",
+    );
     assert.equal(r.steps.at(-1)?.outcome, "deleted");
     assert.deepEqual((await rows("select actor_type, actor_id, status from core.run where id = $1", [r.runId]))[0], { actor_type: "human", actor_id: "an operator", status: "succeeded" });
     assert.equal((await rows("select trigger from core.run where id = $1", [r.runId]))[0].trigger, "cli", "the run keeps the channel its caller gave (0048)");
@@ -296,7 +306,7 @@ describe("erasing a person", { skip: base ? false : "TEST_DATABASE_URL is not se
     // An answer the schema refuses — touches are append-only — fails the whole erasure.
     const wrong: DomainManifest = { ...relations, erasure: relations.erasure!.map((r) => (r.table === "touch" ? { table: "touch", column: "person_id", do: "anonymise", columns: ["sender"] } : r)) };
     await assert.rejects(erase(db, [wrong, acquisition], { trigger: "cli", subjectId: id, by: "an operator", processKey: "relations.person.erase", objects: false }, reach), (e: Error) => /append-only/.test(String((e.cause as Error | undefined)?.message ?? e.message)));
-    assert.equal(await total(id), "9");
+    assert.equal(await total(id), "10");
   });
 });
 

@@ -44,6 +44,14 @@
  * stopped by the dry run is `simulated`, and nothing after it is decided.
  * Rows from live runs are the cursor: what they examined is not asked about
  * again (0043).
+ *
+ * **A find stops before completion** (decision 0100). Steps 1 to 3 run as
+ * above, the free exclusions too; each person past them is written `found`,
+ * not completed, and a live find makes a working set of them. The cursor
+ * advances all the same: examining is a fact. `completeWorkingSet` is the
+ * second half: it pays for the members still included, and runs steps 4 to
+ * 6 on them, without the company pass, the cursor or the target list's
+ * candidates.
  */
 
 import { createHash } from "node:crypto";
@@ -65,15 +73,20 @@ import type { PeopleSource } from "@werunfoundry/relations/contracts/people-sour
 import { readObjection, recordCompany, recordPerson } from "@werunfoundry/relations/runtime/record";
 
 import type { TargetCompany, TargetList, TargetQuery } from "../contracts/target-list.js";
-import { sourcingResult } from "../db/schema.js";
+import { sourcingResult, workingSetMember } from "../db/schema.js";
 import { readAcknowledged } from "./acknowledge.js";
 import type { Protection } from "./protection.js";
 import { ancestry, isHost, readProtection } from "./protection.js";
+import type { Predicate } from "./working-set.js";
+import { dropWorkingSet, makeWorkingSet, predicateOf, readWorkingSet, Refused, toComplete } from "./working-set.js";
 
 /** The contract names this path asks the registry for. */
 export const SOURCING_CONTRACTS = { targetList: "target_list", peopleSource: "people_source", enrichment: "enrichment", crm: "crm" } as const;
 
-export type Outcome = "kept" | "protected" | "unreadable_key" | "off_target" | "known_to_crm" | "opted_out" | "duplicate" | "incomplete" | "unreachable" | "not_reached" | "simulated";
+export type Outcome = "kept" | "protected" | "unreadable_key" | "off_target" | "known_to_crm" | "opted_out" | "duplicate" | "incomplete" | "unreachable" | "not_reached" | "simulated" | "found";
+
+/** What the people source showed of a person, for a reader: never matched on. */
+export type Display = { fullName?: string; title?: string };
 
 export interface SourceRequest {
   query?: TargetQuery;
@@ -91,6 +104,20 @@ export interface SourceRequest {
   dryRun: boolean;
   trigger: Trigger;
   actor: { type: ActorKind; id?: string };
+  /**
+   * A find (decision 0100): stop before completion, write each person past
+   * the free exclusions `found`, and, live, make the working set `key` of
+   * them, with `predicate` applied at the door. A dry find makes no set.
+   * Absent, the full pass. `maxPeople` then bounds the people found.
+   */
+  find?: { key: string; description?: string; predicate?: Predicate };
+  /**
+   * The host's completion ceiling (0100). A live find that would leave more
+   * members included than this refuses and keeps no set — so the operator
+   * learns before filtering, not at complete. Absent, the find does not
+   * check (a terminal complete names its own --max-people).
+   */
+  completeCeiling?: number;
 }
 
 export interface Looked {
@@ -99,6 +126,8 @@ export interface Looked {
   company: TargetCompany;
   /** The person, as completed when completion ran; absent for a whole company. */
   person?: Identity;
+  /** What the people source showed of them, when it showed something. */
+  display?: Display;
   detail: string;
   /** What the provider said about keys it added, for a completed person. */
   said?: KeyStatus[];
@@ -160,6 +189,12 @@ export interface SourceReport {
    * much.
    */
   spentOnExcludedPeople: { provider: string; amount: number; unit: string }[];
+  /**
+   * The working set a live find made, or the one a completion completed
+   * (0100): its members included and set aside, and, for a completion, how
+   * many it answered for.
+   */
+  workingSet?: { key: string; included: number; setAside: number; completed?: number };
   /** Whether the run row was closed with this outcome. */
   recorded: boolean;
 }
@@ -239,9 +274,12 @@ export function sourcingRunSummary(report: SourceReport): RunSummary {
   const kept = report.looked.filter(
     (l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated"),
   ).length;
+  // A find's people are found, not kept (0100); a full pass has none, and its summary is as it was.
+  const found = report.looked.filter((l) => l.outcome === "found").length;
   return {
     candidates: report.candidates,
     kept,
+    ...(found > 0 ? { found } : {}),
     companyPass: {
       wanted: report.companyPass.wanted,
       survived: report.companyPass.survived,
@@ -297,33 +335,10 @@ async function knownToCrm(crm: Crm, hosts: string[], ctx: CallContext): Promise<
   return known;
 }
 
-export async function source(deps: SourceDeps, request: SourceRequest): Promise<SourceReport> {
-  const now = deps.now ?? (() => new Date());
-  const targets = deps.registry.get(SOURCING_CONTRACTS.targetList) as TargetList | undefined;
-  const people = deps.registry.get(SOURCING_CONTRACTS.peopleSource) as PeopleSource | undefined;
-  const crm = deps.registry.get(SOURCING_CONTRACTS.crm) as Crm | undefined;
-  const sources = deps.registry.sequence<Enrichment>(SOURCING_CONTRACTS.enrichment);
-  // Configuration, checked before a run is opened. The CRM is not optional:
-  // without it, "unknown to the CRM" would be assumed, not read.
-  if (!targets) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.targetList}"`);
-  if (!people) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.peopleSource}"`);
-  if (!crm) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.crm}": the CRM is an exclusion source, and sourcing without it would contact people it knows`);
-  if (sources.length === 0) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.enrichment}"`);
-  if (!Number.isInteger(request.maxPeople) || request.maxPeople < 1) throw new Error("maxPeople must be a positive whole number: there is no default number of paid lookups");
-  if (request.want.length === 0) throw new Error("want must name at least one key kind a kept person must have");
-  if (!(request.protectedMaxAgeMinutes > 0)) throw new Error("protectedMaxAgeMinutes must be a positive number of minutes");
-  const perCompany = request.peoplePerCompany ?? 5;
-
-  const open: OpenRun = await openRun(deps.db, {
-    processKey: "acquisition.source",
-    trigger: request.trigger,
-    actor: request.actor,
-    dryRun: request.dryRun,
-  });
-  const ctx: CallContext = open.context;
-  const report: SourceReport = {
-    runId: open.id,
-    dryRun: request.dryRun,
+function emptyReport(runId: string, dryRun: boolean): SourceReport {
+  return {
+    runId,
+    dryRun,
     status: "succeeded",
     protectedAccounts: 0,
     protectedRows: 0,
@@ -340,14 +355,18 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
     spentOnExcludedPeople: [],
     recorded: false,
   };
+}
 
-  /** Kept in the report and in `sourcing_result`, dry run or not. */
-  const note = async (l: Looked, subject: string) => {
+type Note = (l: Looked, subject: string) => Promise<void>;
+
+/** Kept in the report and in `sourcing_result`, dry run or not. */
+function noter(db: Database, runId: string, report: SourceReport): Note {
+  return async (l, subject) => {
     report.looked.push(l);
-    await deps.db
+    await db
       .insert(sourcingResult)
       .values({
-        runId: open.id,
+        runId,
         pass: l.pass,
         outcome: l.outcome,
         detail: bounded(l.detail),
@@ -364,10 +383,266 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
         ...(l.personId ? { personId: l.personId } : {}),
         ...(l.said ? { said: l.said } : {}),
         ...(l.cost ? { cost: l.cost } : {}),
+        ...(l.display ? { display: l.display } : {}),
         subject,
       })
       .onConflictDoNothing({ target: [sourcingResult.runId, sourcingResult.subject] });
   };
+}
+
+/** The name and title a people source showed, and nothing else it may carry. */
+function displayOf(d: { fullName?: string; title?: string } | undefined): Display | undefined {
+  const shown: Display = {
+    ...(typeof d?.fullName === "string" && d.fullName.trim() ? { fullName: d.fullName.trim() } : {}),
+    ...(typeof d?.title === "string" && d.title.trim() ? { title: d.title.trim() } : {}),
+  };
+  return Object.keys(shown).length > 0 ? shown : undefined;
+}
+
+/**
+ * The company as the run hands it to a people source and records it: its
+ * domain, as a host, with the other keys the target list attested (0024,
+ * 0029). A key the vocabulary refuses is not passed on as if it were good.
+ */
+function companyIdentityOf(company: TargetCompany, host: string, vocabulary: IdentityVocabulary): { identity: Identity } | { malformed: string } {
+  const identity = normalizeIdentity(
+    { subject: "company", keys: [{ kind: "domain", value: host }, ...(company.identity?.keys.filter((k) => k.kind !== "domain") ?? [])] },
+    vocabulary,
+  );
+  const malformed = checkIdentity(identity, vocabulary).filter((i) => i.severity === "error");
+  return malformed.length > 0 ? { malformed: malformed.map((i) => i.message).join("; ") } : { identity };
+}
+
+/** Protection, read whole and fresh (0019); unreadable stops the run. */
+async function protectionFor(deps: SourceDeps, targets: TargetList, maxAgeMinutes: number, now: () => Date, report: SourceReport, ctx: CallContext): Promise<Protection> {
+  // The customers a person acknowledged as uncovered (0034): read here,
+  // never written by a run.
+  const acknowledged = await readAcknowledged(deps.db);
+  const read = await readProtection(targets, { maxAgeMinutes, now: now(), acknowledged }, ctx);
+  if (!read.ok) {
+    report.protectedAccounts = read.accounts;
+    report.protectedRows = read.rows;
+    throw new Stop(read.stop);
+  }
+  const protection = read.protection;
+  report.protectedAccounts = protection.accounts;
+  report.protectedRows = protection.rows;
+  report.protection = { surface: protection.surface, unkeyedRowsOfCoveredCustomers: protection.unkeyedRowsOfCoveredCustomers, uncovered: protection.uncovered };
+  return protection;
+}
+
+/** What steps 4 to 6 need of the run they are in: a full pass's, or a completion's (0100). */
+interface PersonPass {
+  deps: SourceDeps;
+  ctx: CallContext;
+  want: string[];
+  dryRun: boolean;
+  sources: Parameters<typeof completeInSequence>[0];
+  crm: Crm;
+  protection: Protection;
+  report: SourceReport;
+  note: Note;
+  allCosts: { provider: string; cost: Cost }[];
+  excludedCosts: { provider: string; cost: Cost }[];
+}
+
+interface Someone {
+  company: TargetCompany;
+  companyIdentity: Identity;
+  /** As found, before completion. */
+  found: Identity;
+  display: Display | undefined;
+  subject: string;
+  /** The company's recorded row, shared by everyone recorded there in this run. */
+  companyRow: { row?: { id: string } | { conflict: string } };
+}
+
+/**
+ * Steps 4 to 6 for one person: completion, the person pass on the completed
+ * identity, and recording. The recorded person, when kept by a live run.
+ * `answered` is called once a completion has answered for the person, or
+ * refused them for a reason that is theirs: from then on they were looked
+ * at, and paying again would buy the same answer.
+ */
+async function completeAndKeep(p: PersonPass, s: Someone, answered: () => void = () => {}): Promise<string | undefined> {
+  const { company, found, subject } = s;
+  const shown = s.display ? { display: s.display } : {};
+  const completed = await completeInSequence(p.sources, { identity: found, want: p.want }, p.deps.identity, p.ctx);
+  // Asked: a step was recorded, or a source failed. A person who already
+  // had every key wanted was asked of nobody, and cost nothing.
+  if (completed.steps.length > 0 || !completed.ok) p.report.completions++;
+  const cost = costsOf(completed.steps);
+  p.allCosts.push(...cost);
+  const spent = cost.length > 0 ? { cost } : {};
+  if (!completed.ok) {
+    const e = completed.error;
+    await p.note({ pass: "person", outcome: "unreachable", company, person: found, ...shown, detail: `${completed.provider} could not look: ${e.code}: ${e.message}`, ...spent }, subject);
+    // The person's problem, or the provider's. Only the first lets the
+    // run go on: the others would fail — and spend — the same way.
+    if (e.code === "invalid" || e.code === "not_found") {
+      answered();
+      return undefined;
+    }
+    throw new Stop(`enrichment stopped at ${completed.provider}: ${e.code}: ${e.message}`);
+  }
+  answered();
+  const person = completed.identity;
+  const said = completed.steps.flatMap((st) => st.said ?? []);
+  const what = { person, ...shown, ...spent, ...(said.length ? { said } : {}) };
+  if (completed.missing.length > 0) {
+    const simulated = completed.steps.some((st) => st.outcome === "simulated");
+    await p.note(
+      {
+        pass: "person",
+        outcome: simulated ? "simulated" : "incomplete",
+        company,
+        detail: simulated
+          ? "a dry run: the paid completion was not submitted, and nothing after it was decided"
+          : `no ${completed.missing.join(", ")} found (${completed.steps.map((st) => `${st.provider}: ${st.outcome}`).join("; ") || "no source finds it"})`,
+        ...what,
+      },
+      subject,
+    );
+    if (!simulated) p.excludedCosts.push(...cost);
+    return undefined;
+  }
+
+  // The person pass, on the identity that would be contacted.
+  const excludeAfter = async (outcome: Outcome, detail: string) => {
+    p.excludedCosts.push(...cost);
+    await p.note({ pass: "person", outcome, company, detail, ...what }, subject);
+  };
+  const addresses = person.keys.filter((k) => k.kind === "email").map((k) => k.value);
+  if (addresses.length === 0) {
+    await excludeAfter("unreachable", "no address: neither protection nor the CRM can say anything about this person");
+    return undefined;
+  }
+  if (p.protection.person(person)) {
+    await excludeAfter("protected", "an address completion gave it is on a protected domain");
+    return undefined;
+  }
+  // Every address at the company that was targeted — its domain or under
+  // it, by the walk protection uses (0045). A person whose address is
+  // elsewhere is excluded, never filed under the company it names.
+  const target = hostOf(company.domain ?? "");
+  const elsewhere = addressesElsewhere(addresses, target);
+  if (elsewhere.length > 0) {
+    await excludeAfter("off_target", `its address is at ${elsewhere.join(", ")}, not at ${target}, the company targeted`);
+    return undefined;
+  }
+  let knownAs: string | undefined;
+  for (const address of addresses) {
+    const known = await p.crm.findPersonByEmail(address, p.ctx);
+    if (!known.ok) {
+      await excludeAfter("unreachable", `the CRM could not be read: ${known.error.code}: ${known.error.message}`);
+      throw new Stop(`the CRM could not be read: ${known.error.code}: ${known.error.message}`);
+    }
+    if (known.value) {
+      knownAs = known.value.ref.externalId;
+      break;
+    }
+  }
+  if (knownAs !== undefined) {
+    await excludeAfter("known_to_crm", `known to the CRM as ${knownAs}`);
+    return undefined;
+  }
+  // Through the one reader (0055): it spares a payment, and never stands
+  // in for the read at contact.
+  const objection = await readObjection(p.deps.db, p.deps.fingerprints, { identity: person });
+  if (objection.answer === "cannot_answer" && objection.stops) throw new Stop(`the objection cannot be read: ${objection.why}`);
+  if (objection.answer === "cannot_answer") {
+    await excludeAfter("unreachable", `the registry cannot tell who this is: ${objection.why}`);
+    return undefined;
+  }
+  if (objection.answer === "objected") {
+    await excludeAfter("opted_out", objection.by === "record" ? "opted out" : "objected before an erasure; the register holds it");
+    return undefined;
+  }
+
+  if (p.dryRun) {
+    await p.note({ pass: "person", outcome: "kept", company, detail: "kept; a dry run records nobody", ...what }, subject);
+    return undefined;
+  }
+  s.companyRow.row ??= await recordCompany(p.deps.db, s.companyIdentity, company.name ? { name: company.name } : {});
+  if ("conflict" in s.companyRow.row) {
+    await excludeAfter("unreachable", `the recorded companies disagree about this one: ${s.companyRow.row.conflict}`);
+    return undefined;
+  }
+  const written = await recordPerson(p.deps.db, person, {
+    ...(s.display?.fullName ? { fullName: s.display.fullName } : {}),
+    companyId: s.companyRow.row.id,
+  });
+  if ("conflict" in written) {
+    await excludeAfter("unreachable", `the registry cannot tell who this is: ${written.conflict}`);
+    return undefined;
+  }
+  await p.note({ pass: "person", outcome: "kept", company, detail: "kept and recorded", personId: written.id, ...what }, subject);
+  return written.id;
+}
+
+/** Closes the run with the report's outcome and counts (0091); says so when it cannot. */
+async function close(open: OpenRun, deps: SourceDeps, report: SourceReport): Promise<SourceReport> {
+  try {
+    const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
+    await open.finish(
+      report.status === "succeeded"
+        ? { status: "succeeded", ...(summary !== undefined ? { summary } : {}) }
+        : { status: report.status, error: bounded(report.stoppedBy ?? ""), ...(summary !== undefined ? { summary } : {}) },
+    );
+    report.recorded = true;
+  } catch (error) {
+    report.stoppedBy = `${report.stoppedBy ? `${report.stoppedBy}; ` : ""}the run could not be closed: ${(error as Error).message.split("\n")[0]}`;
+  }
+  return report;
+}
+
+/** A fault, not a stop: the run is closed as failed, with what was true when it fell, and the fault goes on. */
+async function fell(open: OpenRun, deps: SourceDeps, report: SourceReport, thrown: unknown): Promise<never> {
+  const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
+  await open
+    .finish({
+      status: "failed",
+      error: bounded(thrown instanceof Error ? thrown.message : String(thrown)),
+      ...(summary !== undefined ? { summary } : {}),
+    })
+    .catch(() => {});
+  throw thrown;
+}
+
+export async function source(deps: SourceDeps, request: SourceRequest): Promise<SourceReport> {
+  const now = deps.now ?? (() => new Date());
+  const targets = deps.registry.get(SOURCING_CONTRACTS.targetList) as TargetList | undefined;
+  const people = deps.registry.get(SOURCING_CONTRACTS.peopleSource) as PeopleSource | undefined;
+  const crm = deps.registry.get(SOURCING_CONTRACTS.crm) as Crm | undefined;
+  const sources = deps.registry.sequence<Enrichment>(SOURCING_CONTRACTS.enrichment);
+  // Configuration, checked before a run is opened. The CRM is not optional:
+  // without it, "unknown to the CRM" would be assumed, not read.
+  if (!targets) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.targetList}"`);
+  if (!people) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.peopleSource}"`);
+  if (!crm) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.crm}": the CRM is an exclusion source, and sourcing without it would contact people it knows`);
+  if (sources.length === 0) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.enrichment}"`);
+  if (!Number.isInteger(request.maxPeople) || request.maxPeople < 1) throw new Error("maxPeople must be a positive whole number: there is no default number of paid lookups");
+  if (request.want.length === 0) throw new Error("want must name at least one key kind a kept person must have");
+  if (!(request.protectedMaxAgeMinutes > 0)) throw new Error("protectedMaxAgeMinutes must be a positive number of minutes");
+  const perCompany = request.peoplePerCompany ?? 5;
+  // A find names its set before a run is opened, and a key already taken is
+  // refused then, live or dry: the rehearsal says so too (0100).
+  const find = request.find ? { ...request.find, key: request.find.key.trim(), ...(request.find.predicate ? { predicate: predicateOf(request.find.predicate) } : {}) } : undefined;
+  if (find) {
+    if (find.key === "") throw new Refused("a find names the working set it makes");
+    const taken = await readWorkingSet(deps.db, find.key);
+    if (taken) throw new Refused(`a working set ${find.key} already exists, made on ${taken.createdAt.toISOString()} by ${taken.actorId ?? "nobody named"}`);
+  }
+
+  const open: OpenRun = await openRun(deps.db, {
+    processKey: "acquisition.source",
+    trigger: request.trigger,
+    actor: request.actor,
+    dryRun: request.dryRun,
+  });
+  const ctx: CallContext = open.context;
+  const report = emptyReport(open.id, request.dryRun);
+  const note = noter(deps.db, open.id, report);
 
   /** Read once protection is: what each protected entry excluded (0044). */
   let hitsOf: Protection["hits"] | undefined;
@@ -377,20 +652,8 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
   try {
     /* 1. Protection ---------------------------------------------------- */
 
-    // The customers a person acknowledged as uncovered (0034): read here,
-    // never written by a run.
-    const acknowledged = await readAcknowledged(deps.db);
-    const read = await readProtection(targets, { maxAgeMinutes: request.protectedMaxAgeMinutes, now: now(), acknowledged }, ctx);
-    if (!read.ok) {
-      report.protectedAccounts = read.accounts;
-      report.protectedRows = read.rows;
-      throw new Stop(read.stop);
-    }
-    const protection = read.protection;
+    const protection = await protectionFor(deps, targets, request.protectedMaxAgeMinutes, now, report, ctx);
     hitsOf = protection.hits;
-    report.protectedAccounts = protection.accounts;
-    report.protectedRows = protection.rows;
-    report.protection = { surface: protection.surface, unkeyedRowsOfCoveredCustomers: protection.unkeyedRowsOfCoveredCustomers, uncovered: protection.uncovered };
 
     /* 2. The company pass, before anything is spent ----------------------- */
 
@@ -454,18 +717,12 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
           excluded.push({ company, outcome: "known_to_crm", detail: `known to the CRM as ${theirs.ref.externalId}` });
           continue;
         }
-        // As the target list attests it (0024, 0029); a key the vocabulary
-        // refuses is not passed on as if it were good.
-        const identity = normalizeIdentity(
-          { subject: "company", keys: [{ kind: "domain", value: host }, ...(company.identity?.keys.filter((k) => k.kind !== "domain") ?? [])] },
-          deps.identity,
-        );
-        const malformed = checkIdentity(identity, deps.identity).filter((i) => i.severity === "error");
-        if (malformed.length > 0) {
-          excluded.push({ company, outcome: "unreachable", detail: `the target list's keys for it are not valid: ${malformed.map((i) => i.message).join("; ")}` });
+        const attested = companyIdentityOf(company, host, deps.identity);
+        if ("malformed" in attested) {
+          excluded.push({ company, outcome: "unreachable", detail: `the target list's keys for it are not valid: ${attested.malformed}` });
           continue;
         }
-        kept.push({ company, identity });
+        kept.push({ company, identity: attested.identity });
       }
     }
     report.companyPass.survived = kept.length;
@@ -474,6 +731,7 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
 
     /* 3–6. People, completion, the person pass, recording ------------------ */
 
+    const pass: PersonPass = { deps, ctx, want: request.want, dryRun: request.dryRun, sources, crm, protection, report, note, allCosts, excludedCosts };
     let budget = request.maxPeople;
     const seen = new Set<string>();
     for (const { company, identity: companyIdentity } of kept) {
@@ -495,12 +753,13 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
         continue;
       }
 
-      let companyRow: { id: string } | { conflict: string } | undefined;
+      const companyRow: Someone["companyRow"] = {};
       for (const one of page.value.items.slice(0, perCompany)) {
         const found = normalizeIdentity(one.identity, deps.identity);
         const subject = subjectOfPerson(found);
+        const display = displayOf(one.display);
         const exclude = (outcome: Outcome, detail: string, extra: Partial<Looked> = {}) =>
-          note({ pass: "person", outcome, company, person: found, detail, ...extra }, subject);
+          note({ pass: "person", outcome, company, person: found, ...(display ? { display } : {}), detail, ...extra }, subject);
 
         if (budget <= 0) {
           await exclude("not_reached", `the run's ceiling of ${request.maxPeople} people was reached first`);
@@ -522,143 +781,211 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
 
         budget--;
         report.peopleTaken++;
-        const completed = await completeInSequence(sources, { identity: found, want: request.want }, deps.identity, ctx);
-        // Asked: a step was recorded, or a source failed. A person who already
-        // had every key wanted was asked of nobody, and cost nothing.
-        if (completed.steps.length > 0 || !completed.ok) report.completions++;
-        const cost = costsOf(completed.steps);
-        allCosts.push(...cost);
-        const spent = cost.length > 0 ? { cost } : {};
-        if (!completed.ok) {
-          const e = completed.error;
-          await exclude("unreachable", `${completed.provider} could not look: ${e.code}: ${e.message}`, spent);
-          // The person's problem, or the provider's. Only the first lets the
-          // run go on: the others would fail — and spend — the same way.
-          if (e.code === "invalid" || e.code === "not_found") continue;
-          throw new Stop(`enrichment stopped at ${completed.provider}: ${e.code}: ${e.message}`);
-        }
-        const person = completed.identity;
-        const said = completed.steps.flatMap((s) => s.said ?? []);
-        const what = { person, ...spent, ...(said.length ? { said } : {}) };
-        if (completed.missing.length > 0) {
-          const simulated = completed.steps.some((s) => s.outcome === "simulated");
+        // A find stops here (0100): examined, past the free exclusions, not
+        // paid for. The person stays as found, keys and display, for the
+        // completion that may follow.
+        if (find) {
           await note(
             {
               pass: "person",
-              outcome: simulated ? "simulated" : "incomplete",
+              outcome: "found",
               company,
-              detail: simulated
-                ? "a dry run: the paid completion was not submitted, and nothing after it was decided"
-                : `no ${completed.missing.join(", ")} found (${completed.steps.map((s) => `${s.provider}: ${s.outcome}`).join("; ") || "no source finds it"})`,
-              ...what,
+              person: found,
+              ...(display ? { display } : {}),
+              detail: request.dryRun ? "found; a dry run makes no working set, and nothing it found can be completed" : `found; a member of working set ${find.key}, not completed`,
             },
             subject,
           );
-          if (!simulated) excludedCosts.push(...cost);
           continue;
         }
+        await completeAndKeep(pass, { company, companyIdentity, found, display, subject, companyRow });
+      }
+    }
 
-        // The person pass, on the identity that would be contacted.
-        const excludeAfter = async (outcome: Outcome, detail: string) => {
-          excludedCosts.push(...cost);
-          await note({ pass: "person", outcome, company, detail, ...what }, subject);
-        };
-        const addresses = person.keys.filter((k) => k.kind === "email").map((k) => k.value);
-        if (addresses.length === 0) {
-          await excludeAfter("unreachable", "no address: neither protection nor the CRM can say anything about this person");
-          continue;
-        }
-        if (protection.person(person)) {
-          await excludeAfter("protected", "an address completion gave it is on a protected domain");
-          continue;
-        }
-        // Every address at the company that was targeted — its domain or under
-        // it, by the walk protection uses (0045). A person whose address is
-        // elsewhere is excluded, never filed under the company it names.
-        const target = hostOf(company.domain ?? "");
-        const elsewhere = addressesElsewhere(addresses, target);
-        if (elsewhere.length > 0) {
-          await excludeAfter("off_target", `its address is at ${elsewhere.join(", ")}, not at ${target}, the company targeted`);
-          continue;
-        }
-        let knownAs: string | undefined;
-        for (const address of addresses) {
-          const known = await crm.findPersonByEmail(address, ctx);
-          if (!known.ok) {
-            await excludeAfter("unreachable", `the CRM could not be read: ${known.error.code}: ${known.error.message}`);
-            throw new Stop(`the CRM could not be read: ${known.error.code}: ${known.error.message}`);
-          }
-          if (known.value) {
-            knownAs = known.value.ref.externalId;
-            break;
-          }
-        }
-        if (knownAs !== undefined) {
-          await excludeAfter("known_to_crm", `known to the CRM as ${knownAs}`);
-          continue;
-        }
-        // Through the one reader (0055): it spares a payment, and never stands
-        // in for the read at contact.
-        const objection = await readObjection(deps.db, deps.fingerprints, { identity: person });
-        if (objection.answer === "cannot_answer" && objection.stops) throw new Stop(`the objection cannot be read: ${objection.why}`);
-        if (objection.answer === "cannot_answer") {
-          await excludeAfter("unreachable", `the registry cannot tell who this is: ${objection.why}`);
-          continue;
-        }
-        if (objection.answer === "objected") {
-          await excludeAfter("opted_out", objection.by === "record" ? "opted out" : "objected before an erasure; the register holds it");
-          continue;
-        }
-
-        if (request.dryRun) {
-          await note({ pass: "person", outcome: "kept", company, detail: "kept; a dry run records nobody", ...what }, subject);
-          continue;
-        }
-        companyRow ??= await recordCompany(deps.db, companyIdentity, company.name ? { name: company.name } : {});
-        if ("conflict" in companyRow) {
-          await excludeAfter("unreachable", `the recorded companies disagree about this one: ${companyRow.conflict}`);
-          continue;
-        }
-        const written = await recordPerson(deps.db, person, {
-          ...(one.display?.fullName ? { fullName: one.display.fullName } : {}),
-          companyId: companyRow.id,
-        });
-        if ("conflict" in written) {
-          await excludeAfter("unreachable", `the registry cannot tell who this is: ${written.conflict}`);
-          continue;
-        }
-        await note({ pass: "person", outcome: "kept", company, detail: "kept and recorded", personId: written.id, ...what }, subject);
+    // The set is made once every person is written, from what the run wrote.
+    if (find && !request.dryRun) {
+      const made = await makeWorkingSet(deps.db, {
+        key: find.key,
+        ...(find.description ? { description: find.description } : {}),
+        ...(find.predicate ? { predicate: find.predicate } : {}),
+        findRunId: open.id,
+        actor: request.actor,
+      });
+      if ("conflict" in made) throw new Stop(made.conflict);
+      report.workingSet = { key: find.key, included: made.included, setAside: made.setAside };
+      // Refuse at the find when the host ceiling cannot cover what is included
+      // (0100): complete would refuse the same numbers later; learning here
+      // is before anyone filters. The set is dropped; the found rows stay.
+      const ceiling = request.completeCeiling;
+      if (ceiling !== undefined && made.included > ceiling) {
+        await dropWorkingSet(deps.db, find.key);
+        report.workingSet = undefined;
+        throw new Refused(
+          `${made.included} members of working set ${find.key} would be included and still to complete, more than the host ceiling of ${ceiling} completions; the set was not kept. A surface cannot complete this find; from a terminal, --complete with --max-people at least ${made.included}, or find fewer`,
+        );
       }
     }
   } catch (thrown) {
-    if (!(thrown instanceof Stop)) {
-      const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
-      await open
-        .finish({
-          status: "failed",
-          error: bounded(thrown instanceof Error ? thrown.message : String(thrown)),
-          ...(summary !== undefined ? { summary } : {}),
-        })
-        .catch(() => {});
-      throw thrown;
-    }
+    if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);
     report.stoppedBy = thrown.message;
-    report.status = report.looked.some((l) => l.outcome === "kept") ? "partial" : "failed";
+    report.status = report.looked.some((l) => l.outcome === "kept" || l.outcome === "found") ? "partial" : "failed";
   }
   report.protectionHits = hitsOf?.() ?? [];
   report.spent = total(allCosts);
   report.spentOnExcludedPeople = total(excludedCosts);
+  return close(open, deps, report);
+}
+
+export interface CompleteRequest {
+  /** The working set whose included members are completed. */
+  key: string;
+  /**
+   * The most members this completion may pay for. Required, as `maxPeople`
+   * is for a full pass: at a terminal, the person's own number; on a
+   * surface, the ceiling the instance names, and nothing the call says
+   * (0100). More members to complete than this refuses the completion
+   * whole, before a run is opened.
+   */
+  maxPeople: number;
+  /** The key kinds a kept person must have. */
+  want: string[];
+  /** How old the protected set may be, in minutes: read now, not at the find. */
+  protectedMaxAgeMinutes: number;
+  dryRun: boolean;
+  trigger: Trigger;
+  actor: { type: ActorKind; id?: string };
+}
+
+/**
+ * Completes a working set (decision 0100): steps 4 to 6 for each member
+ * still included and answered for by no completion yet. Not the company
+ * pass, not the cursor, not the target list's candidates: what was examined
+ * was examined by the find. Protection is read fresh, and each member's
+ * company and address are checked against it before anything is paid. A
+ * live completion marks each member it answered for, with the person it
+ * recorded when it kept one; a dry one marks nothing and records nobody.
+ */
+export async function completeWorkingSet(deps: SourceDeps, request: CompleteRequest): Promise<SourceReport> {
+  const now = deps.now ?? (() => new Date());
+  const targets = deps.registry.get(SOURCING_CONTRACTS.targetList) as TargetList | undefined;
+  const crm = deps.registry.get(SOURCING_CONTRACTS.crm) as Crm | undefined;
+  const sources = deps.registry.sequence<Enrichment>(SOURCING_CONTRACTS.enrichment);
+  if (!targets) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.targetList}": protection is read from it`);
+  if (!crm) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.crm}": the CRM is an exclusion source, and completing without it would keep people it knows`);
+  if (sources.length === 0) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.enrichment}"`);
+  if (!Number.isInteger(request.maxPeople) || request.maxPeople < 1) throw new Error("maxPeople must be a positive whole number: there is no default number of paid lookups");
+  if (request.want.length === 0) throw new Error("want must name at least one key kind a kept person must have");
+  if (!(request.protectedMaxAgeMinutes > 0)) throw new Error("protectedMaxAgeMinutes must be a positive number of minutes");
+  const key = request.key.trim();
+  const set = await readWorkingSet(deps.db, key);
+  if (!set) throw new Refused(`no working set ${key} is on record`);
+  const pending = await toComplete(deps.db, set.id);
+  if (pending.length === 0) throw new Refused(`no member of working set ${key} is included and still to complete`);
+  if (pending.length > request.maxPeople) {
+    throw new Refused(`${pending.length} members of working set ${key} are included and still to complete, more than the ${request.maxPeople} this completion may pay for; nothing was completed`);
+  }
+
+  const open: OpenRun = await openRun(deps.db, {
+    processKey: "acquisition.working_set.complete",
+    trigger: request.trigger,
+    actor: request.actor,
+    dryRun: request.dryRun,
+  });
+  const ctx: CallContext = open.context;
+  const report = emptyReport(open.id, request.dryRun);
+  const note = noter(deps.db, open.id, report);
+  let hitsOf: Protection["hits"] | undefined;
+  const allCosts: { provider: string; cost: Cost }[] = [];
+  const excludedCosts: { provider: string; cost: Cost }[] = [];
+  let completed = 0;
+  const answeredFor = async (memberId: string, personId?: string) => {
+    if (request.dryRun) return;
+    await deps.db
+      .update(workingSetMember)
+      .set({
+        completedRunId: open.id,
+        ...(personId ? { personId } : {}),
+        actorType: request.actor.type,
+        actorId: request.actor.id ?? null,
+        runId: open.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(workingSetMember.id, memberId));
+    completed++;
+  };
 
   try {
-    const summary = (deps.summaryOf ?? sourcingRunSummary)(report);
-    await open.finish(
-      report.status === "succeeded"
-        ? { status: "succeeded", ...(summary !== undefined ? { summary } : {}) }
-        : { status: report.status, error: bounded(report.stoppedBy ?? ""), ...(summary !== undefined ? { summary } : {}) },
-    );
-    report.recorded = true;
-  } catch (error) {
-    report.stoppedBy = `${report.stoppedBy ? `${report.stoppedBy}; ` : ""}the run could not be closed: ${(error as Error).message.split("\n")[0]}`;
+    const protection = await protectionFor(deps, targets, request.protectedMaxAgeMinutes, now, report, ctx);
+    hitsOf = protection.hits;
+    const pass: PersonPass = { deps, ctx, want: request.want, dryRun: request.dryRun, sources, crm, protection, report, note, allCosts, excludedCosts };
+    const companyRows = new Map<string, Someone["companyRow"]>();
+    for (const m of pending) {
+      const company = { ...(m.company as Omit<TargetCompany, "attributes">), attributes: {} } as TargetCompany;
+      const display = m.display ?? undefined;
+      if (!m.person) {
+        await note({ pass: "person", outcome: "unreachable", company, detail: "erased since the find (decision 0049): nobody is left to complete" }, m.subject);
+        await answeredFor(m.memberId);
+        continue;
+      }
+      const found = normalizeIdentity(m.person, deps.identity);
+      const exclude = async (outcome: Outcome, detail: string) => {
+        report.avoidedBeforeCompletion++;
+        await note({ pass: "person", outcome, company, person: found, ...(display ? { display } : {}), detail }, m.subject);
+        await answeredFor(m.memberId);
+      };
+      report.peopleTaken++;
+      // Free, so asked before paying, against protection as it stands now.
+      // `standing`, not `verdict`: a member's company is not a candidate of
+      // this run, and must not swell what each entry excluded (0057).
+      const standing = protection.standing(company);
+      if (standing === "protected") {
+        await exclude("protected", "its company is protected now; not completed");
+        continue;
+      }
+      if (standing === "unreadable_key") {
+        await exclude("unreadable_key", `its company's domain is not a host that can be read: "${company.domain}"; not completed`);
+        continue;
+      }
+      if (protection.person(found)) {
+        await exclude("protected", "an address it already had is on a protected domain; not completed");
+        continue;
+      }
+      const host = hostOf(company.domain ?? "");
+      const attested = companyIdentityOf(company, host, deps.identity);
+      if (!host || "malformed" in attested) {
+        await exclude("unreachable", `the company's keys are not valid: ${"malformed" in attested ? attested.malformed : "no domain"}; not completed`);
+        continue;
+      }
+      const companyRow = companyRows.get(host) ?? {};
+      companyRows.set(host, companyRow);
+      let answered = false;
+      let personId: string | undefined;
+      try {
+        personId = await completeAndKeep(pass, { company, companyIdentity: attested.identity, found, display, subject: m.subject, companyRow }, () => (answered = true));
+      } finally {
+        // A stop after the completion answered still marks the member: it was paid for.
+        if (answered) await answeredFor(m.memberId, personId);
+      }
+    }
+    const members = await membersCount(deps.db, set.id);
+    report.workingSet = { key, ...members, completed };
+  } catch (thrown) {
+    if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);
+    report.stoppedBy = thrown.message;
+    report.status = report.looked.some((l) => l.outcome === "kept") ? "partial" : "failed";
+    report.workingSet = { key, ...(await membersCount(deps.db, set.id)), completed };
   }
-  return report;
+  report.protectionHits = hitsOf?.() ?? [];
+  report.spent = total(allCosts);
+  report.spentOnExcludedPeople = total(excludedCosts);
+  return close(open, deps, report);
+}
+
+async function membersCount(db: Database, workingSetId: string): Promise<{ included: number; setAside: number }> {
+  const rows = await db
+    .select({ status: workingSetMember.status, n: sql<number>`count(*)::int` })
+    .from(workingSetMember)
+    .where(eq(workingSetMember.workingSetId, workingSetId))
+    .groupBy(workingSetMember.status);
+  return { included: rows.find((r) => r.status === "included")?.n ?? 0, setAside: rows.find((r) => r.status === "set_aside")?.n ?? 0 };
 }

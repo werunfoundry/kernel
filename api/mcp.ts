@@ -17,8 +17,9 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 import { draftState } from "@werunfoundry/acquisition/db/schema";
+import { Refused } from "@werunfoundry/acquisition/runtime/working-set";
 import { experimentStatus } from "@werunfoundry/core/db/schema";
-import type { DomainManifest } from "@werunfoundry/core/manifest/types";
+import type { DomainManifest, SurfaceAllowance } from "@werunfoundry/core/manifest/types";
 import type { Fingerprinter } from "@werunfoundry/core/runtime/fingerprint";
 import type { Database } from "@werunfoundry/core/runtime/run";
 
@@ -29,10 +30,14 @@ import type { Registry } from "@werunfoundry/core/runtime/resolve";
 
 import {
   APPROVE_PATH,
+  COMPLETE_PATH,
+  CONSTITUTE_FROM_SET_PATH,
   CONSTITUTE_PATH,
   DRAFT_FROM_LIST_PATH,
   DROP_PATH,
   ENROL_PATH,
+  PREDICATE_PATH,
+  SET_ASIDE_PATH,
   SOURCE_PATH,
   SURFACE_ACT_PATHS,
   BadRequest,
@@ -60,6 +65,8 @@ export type McpDeps = {
   attestation?: AttestationConfig;
   registry?: Registry;
   identity?: IdentityVocabulary;
+  /** The manifest's ceiling on what a surface may complete (0100); absent, it spends nothing. */
+  surface?: SurfaceAllowance;
 };
 
 const SURFACE_ACT_NAMES = new Set(
@@ -70,6 +77,10 @@ const SURFACE_ACT_NAMES = new Set(
     if (path === CONSTITUTE_PATH) return "constitute";
     if (path === DRAFT_FROM_LIST_PATH) return "draft_from_list";
     if (path === ENROL_PATH) return "enrol";
+    if (path === SET_ASIDE_PATH) return "set_aside";
+    if (path === PREDICATE_PATH) return "apply_predicate";
+    if (path === COMPLETE_PATH) return "complete";
+    if (path === CONSTITUTE_FROM_SET_PATH) return "constitute_from_working_set";
     return path;
   }),
 );
@@ -93,15 +104,39 @@ export const tools: readonly McpTool[] = [
   { name: "health", description: "Whether the surface is up.", method: "get", path: "/v1/health" },
   { name: "list_runs", description: "Runs of one process, newest first, at most 100.", method: "get", path: "/v1/runs" },
   { name: "get_run", description: "One run, as recorded.", method: "get", path: "/v1/runs/{id}" },
-  { name: "list_experiments", description: "Experiments in one status, by slug, at most 100.", method: "get", path: "/v1/experiments" },
+  {
+    name: "list_experiments",
+    description: "Experiments in one status, by slug, at most 100. Returns experiments only, never message drafts: for those, list_drafts or list_experiment_drafts.",
+    method: "get",
+    path: "/v1/experiments",
+  },
   { name: "get_experiment", description: "One experiment by id: status, lane and type.", method: "get", path: "/v1/experiments/{id}" },
   { name: "get_experiment_by_slug", description: "One experiment by slug: status, lane and type.", method: "get", path: "/v1/experiments/slug/{slug}" },
   { name: "list_templates", description: "Templates of one experiment: variant, step, channel, subject, delay. At most 100.", method: "get", path: "/v1/experiments/{id}/templates" },
-  { name: "list_experiment_drafts", description: "Drafts of one experiment, oldest first, at most 100. Optional state.", method: "get", path: "/v1/experiments/{id}/drafts" },
+  {
+    name: "list_experiment_drafts",
+    description:
+      "Message drafts of one experiment, oldest first, at most 100. Optional state. A draft here is a message written for one person under the experiment, not an experiment whose status is draft: for those, list_experiments.",
+    method: "get",
+    path: "/v1/experiments/{id}/drafts",
+  },
   { name: "list_lists", description: "List keys, at most 100. No required parameter: a list has no state analogous to status.", method: "get", path: "/v1/lists" },
   { name: "list_list_members", description: "Members of one list, at most 100.", method: "get", path: "/v1/lists/{key}/members" },
   { name: "list_list_enrolments", description: "Enrolment state of the members of one list, at most 100.", method: "get", path: "/v1/lists/{key}/enrolments" },
-  { name: "list_drafts", description: "Drafts in one state, oldest first, at most 100. Recipient name, title and company; rendered text withheld when the person opted out.", method: "get", path: "/v1/drafts" },
+  {
+    name: "list_drafts",
+    description:
+      "Message drafts in one state, oldest first, at most 100. Recipient name, title and company; rendered text withheld when the person opted out. Returns messages only, never experiments, whatever their status: for those, list_experiments.",
+    method: "get",
+    path: "/v1/drafts",
+  },
+  { name: "list_working_sets", description: "Working sets by key, at most 100: how many members are included, set aside, completed, recorded and sealed (0100).", method: "get", path: "/v1/working-sets" },
+  {
+    name: "list_working_set_members",
+    description: "Members of one working set, oldest first, at most 100: status, reason, the name and title the people source showed, the company, and whether a completion and a seal reached each (0100).",
+    method: "get",
+    path: "/v1/working-sets/{key}/members",
+  },
   {
     name: "approve",
     description: "Approve one draft awaiting review. Needs a verified attestation; names the text and the subject's key (0093–0095).",
@@ -137,6 +172,31 @@ export const tools: readonly McpTool[] = [
     description: "Enrol from a sealed list. Live names the draft ids it sends; no subject's key (0098).",
     method: "post",
     path: ENROL_PATH,
+  },
+  {
+    name: "set_aside",
+    description: "Set members of a working set aside, by id, with a reason in words; a member a sealed list names is refused. Needs a verified attestation (0100).",
+    method: "post",
+    path: SET_ASIDE_PATH,
+  },
+  {
+    name: "apply_predicate",
+    description: "Apply a closed predicate, titleContains or companyDomainIs, to a working set: every included member it does not meet is set aside with why, and the predicate is kept on the set. Needs a verified attestation (0100).",
+    method: "post",
+    path: PREDICATE_PATH,
+  },
+  {
+    name: "complete",
+    description:
+      "Complete a working set's included members not yet completed. Dry unless live; live only when the instance's manifest names a completeCeiling, refused with both numbers when more members remain than that ceiling, and refused when no ceiling is named. No field raises it. Needs a verified attestation and a registry (0100).",
+    method: "post",
+    path: COMPLETE_PATH,
+  },
+  {
+    name: "constitute_from_working_set",
+    description: "Constitute and seal a list from a working set's included members a completion recorded and no list sealed yet. Needs a verified attestation (0100).",
+    method: "post",
+    path: CONSTITUTE_FROM_SET_PATH,
   },
   { name: "list_person_enrolments", description: "Enrolment state of one person, at most 100.", method: "get", path: "/v1/people/{id}/enrolments" },
   { name: "erasure_plan", description: "What erasure of one person would touch, without changing anything.", method: "get", path: "/v1/people/{id}/erasure" },
@@ -188,6 +248,7 @@ async function invoke(
     });
   } catch (error) {
     if (error instanceof BadRequest) return { status: 400, body: { refused: error.message } };
+    if (error instanceof Refused) return { status: 422, body: { refused: error.message } };
     const { code, message } = queryFailure(error);
     return { status: 500, body: { refused: `${code} ${message}` }, queryFailed: `${code} ${message}` };
   }
@@ -434,6 +495,55 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
             },
           },
           async (args) => asPerson("enrol", args),
+        );
+
+        server.registerTool("list_working_sets", { description: toolOf("list_working_sets").description, inputSchema: {} }, async () =>
+          show(await invoke(deps, toolOf("list_working_sets"), {})),
+        );
+
+        server.registerTool(
+          "list_working_set_members",
+          { description: toolOf("list_working_set_members").description, inputSchema: { key: z.string() } },
+          async ({ key }) => show(await invoke(deps, toolOf("list_working_set_members"), { key })),
+        );
+
+        server.registerTool(
+          "set_aside",
+          {
+            description: toolOf("set_aside").description,
+            inputSchema: { key: z.string(), memberIds: z.array(z.string().uuid()).min(1), reason: z.string() },
+          },
+          async (args) => asPerson("set_aside", args),
+        );
+
+        server.registerTool(
+          "apply_predicate",
+          {
+            description: toolOf("apply_predicate").description,
+            inputSchema: {
+              key: z.string(),
+              predicate: z.object({ titleContains: z.string().optional(), companyDomainIs: z.string().optional() }).strict(),
+            },
+          },
+          async (args) => asPerson("apply_predicate", args),
+        );
+
+        server.registerTool(
+          "complete",
+          {
+            description: toolOf("complete").description,
+            inputSchema: { key: z.string(), maxAge: z.number().int().min(1), want: z.array(z.string()).optional(), live: z.boolean().optional() },
+          },
+          async (args) => asPerson("complete", args),
+        );
+
+        server.registerTool(
+          "constitute_from_working_set",
+          {
+            description: toolOf("constitute_from_working_set").description,
+            inputSchema: { key: z.string(), list: z.string(), description: z.string().optional() },
+          },
+          async (args) => asPerson("constitute_from_working_set", args),
         );
 
         server.registerTool(

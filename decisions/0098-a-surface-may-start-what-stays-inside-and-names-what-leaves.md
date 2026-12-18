@@ -1,5 +1,9 @@
 # 0098 — A surface may start what stays inside, and names what leaves
 
+> Superseded in part by [0100](0100-a-working-set-is-selection-before-the-seal.md):
+> a surface may complete a working set when the host named a ceiling of
+> completions; live find, and complete without that ceiling, stay refused.
+
 Completes [0089](0089-a-command-without-a-hand-is-the-instance-running-it.md).
 0089 left the thread without an author: a machine act is the instance,
 `cron` / `system`, and no route launches a command. A person in a thread

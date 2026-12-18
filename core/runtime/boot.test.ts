@@ -456,6 +456,28 @@ describe("booting an instance", () => {
     assert.match(messages(r).join("\n"), /networks\.0/);
   });
 
+  it("carries the ceiling a surface may complete within, as the instance names it (0100)", async () => {
+    const root = instance({ "manifest.yaml": manifest(["enabledDomains: [relations]", "providers: []", "surface: { completeCeiling: 25 }"]) }, ["relations"]);
+    const r = await boot({ root, env: ENV });
+    assert.equal(r.ok, true, JSON.stringify(r.issues));
+    if (!r.ok) return;
+    assert.deepEqual(r.manifest.surface, { completeCeiling: 25 });
+  });
+
+  for (const [said, refusal] of [
+    ["surface: { completeCeiling: 0 }", /surface\.completeCeiling at least 1: to spend nothing, leave it out/],
+    ["surface: { completeCeiling: 2.5 }", /surface\.completeCeiling a whole number/],
+    ["surface: { completeCeiling: \"25\" }", /surface\.completeCeiling/],
+    ["surface: { completeCeiling: 25, raise: true }", /surface .*raise/],
+  ] as const) {
+    it(`refuses a surface allowance it cannot read: ${said} (0100)`, async () => {
+      const root = instance({ "manifest.yaml": manifest(["enabledDomains: [relations]", "providers: []", said]) }, ["relations"]);
+      const r = await boot({ root, env: ENV });
+      assert.equal(r.ok, false);
+      assert.match(messages(r).join("\n"), refusal);
+    });
+  }
+
   it("reports a manifest that is not YAML, and does not throw", async () => {
     const root = instance({ "manifest.yaml": "instance: [unclosed\n" }, []);
     const r = await boot({ root, env: ENV });

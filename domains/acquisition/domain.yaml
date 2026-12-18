@@ -110,14 +110,23 @@ erasure:
       # provider (0067); the state and the times stand.
       way_out_line: "erased (decision 0053)"
       way_out_link: "erased (decision 0053)"
+  # `display` is the name and title the people source showed (0100).
   - table: sourcing_result
     column: person_id
     keys: person
     do: anonymise
-    columns: [person_id, person]
+    columns: [person_id, person, display]
     strip: { said: [key.value] }
     random: [subject]
     text: { detail: "erased (decision 0049); the outcome stands" }
+  # A working set's member (0100) is the set's history: included or set
+  # aside, completed, sealed — without who. Its `found` row is reached above,
+  # by keys. A reason is a person's free text, and may name them.
+  - table: working_set_member
+    column: person_id
+    do: anonymise
+    columns: [person_id]
+    text: { reason: "erased (decision 0049); the status stands" }
   - table: enrolment_skip
     keys: person
     do: anonymise

@@ -269,7 +269,9 @@ async function main(): Promise<number> {
     }
     if (setKey && report.workingSet) {
       const w = report.workingSet;
-      console.log(`  working set ${w.key}: ${w.completed ?? 0} answered for by this run; ${w.included} included, ${w.setAside} set aside`);
+      console.log(`  working set ${w.key}: ${w.completed ?? 0} completed; ${w.included} included, ${w.setAside} set aside`);
+      if (typeof w.submitted === "number") console.log(`  this submit posted: ${w.submitted}`);
+      if (typeof w.collected === "number") console.log(`  this collect answered for: ${w.collected}`);
       if (typeof w.remainingToSubmit === "number") console.log(`  still to submit: ${w.remainingToSubmit}`);
       if (typeof w.pendingCollect === "number") console.log(`  waiting to be collected: ${w.pendingCollect}`);
     }
@@ -279,8 +281,12 @@ async function main(): Promise<number> {
         console.log(`    + ${who(l)}${said ? ` (${said})` : ""}`);
       }
     }
-    console.log(`  spent: ${money(report.spent)}`);
-    console.log(`  of which on people then excluded: ${money(report.spentOnExcludedPeople)}`);
+    // Submit POSTs; the source bills when collect reads the result. A spent
+    // line on submit would always be empty, and an empty spent is not a fact.
+    if (!submitKey) {
+      console.log(`  spent: ${money(report.spent)}`);
+      console.log(`  of which on people then excluded: ${money(report.spentOnExcludedPeople)}`);
+    }
     if (!report.recorded) console.log("  ! the run row could not be closed; this output is the only record of the run");
     return report.status === "succeeded" && report.recorded ? 0 : 1;
   } finally {

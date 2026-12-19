@@ -193,11 +193,23 @@ export interface SourceReport {
    */
   spentOnExcludedPeople: { provider: string; amount: number; unit: string }[];
   /**
-   * The working set a live find made, or the one a completion completed
-   * (0100): its members included and set aside, and, for a completion, how
-   * many it answered for.
+   * The working set a live find made, or the one a submit or a collect
+   * acted on (0100, 0101). `included`, `setAside` and `completed` are the
+   * set as it stands: `completed` is included members a completion
+   * answered for, the same count `listWorkingSets` returns. `submitted`
+   * and `collected` are what this call did. The two are not the same
+   * number, and they do not share a name.
    */
-  workingSet?: { key: string; included: number; setAside: number; completed?: number; remainingToSubmit?: number; pendingCollect?: number };
+  workingSet?: {
+    key: string;
+    included: number;
+    setAside: number;
+    completed?: number;
+    submitted?: number;
+    collected?: number;
+    remainingToSubmit?: number;
+    pendingCollect?: number;
+  };
   /** Whether the run row was closed with this outcome. */
   recorded: boolean;
 }
@@ -879,11 +891,25 @@ export async function completeWorkingSet(_deps: SourceDeps, _request: CompleteRe
   throw new Refused("completing submits, then collects (0101): submit the set, then collect it");
 }
 
-export async function membersCount(db: Database, workingSetId: string): Promise<{ included: number; setAside: number }> {
+export async function membersCount(
+  db: Database,
+  workingSetId: string,
+): Promise<{ included: number; setAside: number; completed: number }> {
   const rows = await db
-    .select({ status: workingSetMember.status, n: sql<number>`count(*)::int` })
+    .select({
+      status: workingSetMember.status,
+      n: sql<number>`count(*)::int`,
+      completed: sql<number>`count(*) filter (where ${workingSetMember.completedRunId} is not null)::int`,
+    })
     .from(workingSetMember)
     .where(eq(workingSetMember.workingSetId, workingSetId))
     .groupBy(workingSetMember.status);
-  return { included: rows.find((r) => r.status === "included")?.n ?? 0, setAside: rows.find((r) => r.status === "set_aside")?.n ?? 0 };
+  const included = rows.find((r) => r.status === "included");
+  return {
+    included: included?.n ?? 0,
+    setAside: rows.find((r) => r.status === "set_aside")?.n ?? 0,
+    // Included members a completion answered for, kept or not — the set's
+    // state, not what this call did.
+    completed: included?.completed ?? 0,
+  };
 }

@@ -706,7 +706,7 @@
           }
         },
         "responses": {
-          "200": { "description": "Submit report, including remainingToSubmit." },
+          "200": { "description": "Submit report. completed is the set as it stands; submitted is what this call posted. remainingToSubmit is how many are still to ask. spent is omitted: the source bills on the result, not on the POST." },
           "400": { "description": "The body is not what this operation takes." },
           "401": { "description": "No attestation, or it was not verified." },
           "403": { "description": "The instance bearer alone." },
@@ -738,7 +738,7 @@
           }
         },
         "responses": {
-          "200": { "description": "Collect report." },
+          "200": { "description": "Collect report. completed is the set as it stands; collected is what this call answered for. spent is what the source billed for the jobs this call read." },
           "400": { "description": "The body is not what this operation takes." },
           "401": { "description": "No attestation, or it was not verified." },
           "403": { "description": "The instance bearer alone." },

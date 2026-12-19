@@ -363,7 +363,7 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
-      completed: submitted,
+      submitted,
       remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
       pendingCollect: await pendingCollect(deps.db, set.id),
     };
@@ -375,6 +375,7 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
+      submitted,
       remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
       pendingCollect: await pendingCollect(deps.db, set.id),
     };
@@ -495,7 +496,7 @@ export async function collectWorkingSet(deps: SourceDeps, request: CompleteReque
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
-      completed: collected,
+      collected,
       remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
       pendingCollect: await pendingCollect(deps.db, set.id),
     };
@@ -505,7 +506,13 @@ export async function collectWorkingSet(deps: SourceDeps, request: CompleteReque
     if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);
     report.stoppedBy = thrown.message;
     report.status = report.looked.some((l) => l.outcome === "kept") ? "partial" : "failed";
-    report.workingSet = { key, ...(await membersCount(deps.db, set.id)), completed: collected, pendingCollect: await pendingCollect(deps.db, set.id) };
+    report.workingSet = {
+      key,
+      ...(await membersCount(deps.db, set.id)),
+      collected,
+      remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
+      pendingCollect: await pendingCollect(deps.db, set.id),
+    };
     report.spent = total(allCosts);
     report.spentOnExcludedPeople = total(excludedCosts);
   }

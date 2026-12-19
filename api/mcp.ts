@@ -202,13 +202,13 @@ export const tools: readonly McpTool[] = [
   {
     name: "submit",
     description:
-      "Submit a working set: POST one job per member still to ask, write the ledger, return how many remain. Idempotent. Dry unless live; live only when the instance's manifest names a completeCeiling. Needs a verified attestation and a registry (0101).",
+      "Submit a working set: POST one job per member still to ask, write the ledger, return how many remain. Idempotent. completed is the set as it stands; submitted is what this call posted. No spent: the source bills on the result. Dry unless live; live only when the instance's manifest names a completeCeiling. Needs a verified attestation and a registry (0101).",
     method: "post",
     path: SUBMIT_PATH,
   },
   {
     name: "collect",
-    description: "Collect a working set's recorded jobs: read each by id and write what came back. Spends nothing. Needs a verified attestation and a registry (0101).",
+    description: "Collect a working set's recorded jobs: read each by id and write what came back. completed is the set as it stands; collected is what this call answered for. Posts nothing. Needs a verified attestation and a registry (0101).",
     method: "post",
     path: COLLECT_PATH,
   },

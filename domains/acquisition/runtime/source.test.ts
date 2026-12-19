@@ -999,7 +999,7 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
       (await members()).map((m) => [m.person_id, m.completed_run_id]),
       ids.map((p) => [p.id, r.runId]),
     );
-    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2, remainingToSubmit: 0, pendingCollect: 0 });
+    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2, collected: 2, remainingToSubmit: 0, pendingCollect: 0 });
     assert.equal((await client.query("select process_key from core.run where id = $1", [r.runId])).rows[0].process_key, "acquisition.working_set.collect");
   });
 
@@ -1117,10 +1117,17 @@ describe("submit, then collect (decision 0101)", { skip: base ? false : "TEST_DA
     const first = await submitWorkingSet(deps(), req());
     assert.equal(first.workingSet?.remainingToSubmit, 0);
     assert.equal(first.workingSet?.pendingCollect, 2);
+    assert.equal(first.workingSet?.submitted, 2);
+    assert.equal(first.workingSet?.completed, 0, "submit named what it posted as completed");
+    assert.equal(first.workingSet?.collected, undefined);
+    assert.deepEqual(first.spent, [], "submit cannot report a spend: the source bills on the result");
     assert.deepEqual(world.completed, ["ada", "bo"]);
     await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no member of working set q3 is left to submit/.test(e.message));
     assert.deepEqual(world.completed, ["ada", "bo"], "a second submit POSTed again");
-    await collectWorkingSet(deps(), req());
+    const collected = await collectWorkingSet(deps(), req());
+    assert.equal(collected.workingSet?.completed, 2);
+    assert.equal(collected.workingSet?.collected, 2);
+    assert.equal(collected.workingSet?.submitted, undefined);
     assert.deepEqual(await recorded(), ["ada@open.example.com", "bo@open.example.com"]);
   });
 

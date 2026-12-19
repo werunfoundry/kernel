@@ -1,5 +1,10 @@
 # 0090 — A host may mount more than one published surface
 
+> Completed by [0102](0102-a-process-that-listens-refuses-a-catalog-the-packages-do-not-match.md):
+> every entry that listens calls `checkCatalog` after `connect` and
+> before it answers a request. The refusal is total. Calling the check
+> is the kernel refusing, not the entry deciding.
+
 Supersedes in part [0084](0084-a-hosted-entrys-file-is-at-the-instance-root.md).
 The rule is that the entry does not decide. `createApi` was the only
 published surface when 0084 was written. A second surface that does not

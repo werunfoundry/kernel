@@ -16,8 +16,9 @@
  *   4. `kernel-check-instance` and `kernel-verify`, on plain Node — no
  *      loader, no flag — which must find the configuration real, and every
  *      experiment type measurable;
- *   5. `kernel-source`, dry and live, excluding by protection and by the
- *      CRM before and after completion; then a person's acts (0047) — each
+ *   5. `kernel-source`, dry and live: a dry run does not call the people
+ *      source (0103); live, protection and the CRM exclude before and
+ *      after completion; then a person's acts (0047) — each
  *      refused without a terminal, shown on a dry run, and a list and a
  *      decision written through a pseudo-terminal; then `kernel-enrol
  *      --list`, carrying the messages drafted and approved for that list
@@ -269,9 +270,10 @@ try {
       api.kill();
     }
 
-    // The sourcing path (0031): the protected account and the one the CRM
-    // holds are excluded before anyone there is looked up; Bo, whom the CRM
-    // knows by address, after; Ada is kept.
+    // The sourcing path (0031, 0103): the protected account and the one the
+    // CRM holds are excluded before anyone there is looked up. A dry run
+    // does not call the people source. Live, Bo, whom the CRM knows by
+    // address, is excluded after; Ada is kept.
     const sourceArgs = ["--max-age", "60", "--max-people", "10", "--want", "email"];
     const outcomesOf = async (out) => {
       const id = out.match(/^run: ([0-9a-f-]{36})/m)?.[1];
@@ -279,10 +281,13 @@ try {
         ? (await client.query("select pass, outcome, count(*)::int as n, count(person_id)::int as recorded from acquisition.sourcing_result where run_id = $1 group by 1, 2 order by 1, 2", [id])).rows
         : [];
     };
-    const expected = (recorded) => [
+    const companyOutcomes = [
       { pass: "company", outcome: "protected", n: 1, recorded: 0 },
       { pass: "company", outcome: "known_to_crm", n: 1, recorded: 0 },
-      { pass: "person", outcome: "kept", n: 1, recorded },
+    ];
+    const expectedLive = [
+      ...companyOutcomes,
+      { pass: "person", outcome: "kept", n: 1, recorded: 1 },
       { pass: "person", outcome: "known_to_crm", n: 1, recorded: 0 },
     ];
 
@@ -291,15 +296,16 @@ try {
     show(sourcedDry);
     expect(sourcedDry.status === 0, `the sourcing dry run exited ${sourcedDry.status}`);
     expect(/company pass, before anything was spent — excluded: 2/.test(sourcedDry.stdout), "the company pass did not exclude the protected account and the CRM's");
-    expect(/would keep: 1/.test(sourcedDry.stdout), "the sourcing dry run would not keep Ada");
-    expect(JSON.stringify(await outcomesOf(sourcedDry.stdout)) === JSON.stringify(expected(0)), `the sourcing dry run kept ${JSON.stringify(await outcomesOf(sourcedDry.stdout))}`);
+    expect(/rehearsal, people source not called/.test(sourcedDry.stdout), "the sourcing dry run called the people source");
+    expect(/spent: nothing reported/.test(sourcedDry.stdout), "the sourcing dry run reported a spend");
+    expect(JSON.stringify(await outcomesOf(sourcedDry.stdout)) === JSON.stringify(companyOutcomes), `the sourcing dry run kept ${JSON.stringify(await outcomesOf(sourcedDry.stdout))}`);
 
     step("source, live");
     const sourcedLive = await bin("kernel-source", [...sourceArgs, "--live"]);
     show(sourcedLive);
     expect(sourcedLive.status === 0, `the sourcing live run exited ${sourcedLive.status}`);
     expect(/kept: 1/.test(sourcedLive.stdout), "the sourcing live run did not keep Ada");
-    expect(JSON.stringify(await outcomesOf(sourcedLive.stdout)) === JSON.stringify(expected(1)), `the sourcing live run kept ${JSON.stringify(await outcomesOf(sourcedLive.stdout))}`);
+    expect(JSON.stringify(await outcomesOf(sourcedLive.stdout)) === JSON.stringify(expectedLive), `the sourcing live run kept ${JSON.stringify(await outcomesOf(sourcedLive.stdout))}`);
 
     const sourcingRun = sourcedLive.stdout.match(/^run: ([0-9a-f-]{36})/m)?.[1] ?? "";
 

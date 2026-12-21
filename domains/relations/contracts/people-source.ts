@@ -23,7 +23,7 @@
 import type { CallContext, CallResult, Contract } from "@werunfoundry/core/contracts/types";
 import type { Identity } from "@werunfoundry/core/identity";
 
-import type { Cost } from "./enrichment";
+import type { Cost } from "./enrichment.js";
 
 /** A person the provider attests works at the company asked about. */
 export interface FoundPerson {

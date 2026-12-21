@@ -704,7 +704,7 @@ export const sourcingResult = acquisition.table(
     /** A run that writes the same outcome twice — a retried write — keeps one. */
     uniqueIndex("sourcing_result_run_subject_uidx").on(t.runId, t.subject),
 
-    /** `listKept(runId)` and `listExcluded(runId, outcome)` — reading a run back, and enrolling what it kept. */
+    /** `lookedOf(runId)`, `listKept(runId)` and `listExcluded(runId, outcome)` — reading a run back, and enrolling what it kept. */
     index("sourcing_result_run_outcome_idx").on(t.runId, t.outcome),
 
     check("sourcing_result_pass_check", sql`${t.pass} in ('company', 'person')`),

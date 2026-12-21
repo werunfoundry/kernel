@@ -90,7 +90,7 @@ after(async () => {
 beforeEach(async () => {
   if (client) {
     await client.query(
-      "truncate acquisition.draft, acquisition.enrolment, acquisition.template, relations.list_member, relations.list, relations.person, relations.company, core.experiment, core.run cascade",
+      "truncate acquisition.working_set_member, acquisition.working_set, acquisition.sourcing_result, acquisition.draft, acquisition.enrolment, acquisition.template, relations.list_member, relations.list, relations.person, relations.company, core.experiment, core.run cascade",
     );
   }
 });
@@ -251,6 +251,82 @@ describe("the API", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () 
     assert.ok(!notReached.some((n) => n.startsWith("the sequencer:")), "the plan still says erasure does not reach the sequencer");
     assert.ok(notReached.some((n) => n.startsWith("the sequencer's steps already on their way")) && notReached.some((n) => n.startsWith("what the provider keeps")), "the plan does not say what a suspension leaves (0056)");
     assert.equal((await rows("select count(*)::int as n from relations.person"))[0].n, 1);
+  });
+
+  it("returns what a run looked at, and withholds the person's keys", async () => {
+    const [{ id }] = await rows("insert into core.run (process_key, trigger, actor_type, status) values ('acquisition.working_set.collect', 'cli', 'system', 'succeeded') returning id");
+    await rows(
+      `insert into acquisition.sourcing_result (run_id, pass, outcome, detail, person, company, subject, display)
+       values ($1, 'person', 'off_target', 'its address is at elsewhere.example.net, not at open.example.com, the company targeted',
+         $2::jsonb, $3::jsonb, 'person:abc', $4::jsonb)`,
+      [
+        id,
+        JSON.stringify({ subject: "person", keys: [{ kind: "email", value: "ada@example.com" }, { kind: "social_profile_handle", network: "net_a", value: "ada-handle" }] }),
+        JSON.stringify({ domain: "open.example.com", name: "Open Example" }),
+        JSON.stringify({ fullName: "Ada Example", title: "Head of Sales" }),
+      ],
+    );
+    const res = await call("GET", `/v1/runs/${id}/looked`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { looked: Record<string, unknown>[] };
+    assert.deepEqual(body.looked, [
+      {
+        pass: "person",
+        outcome: "off_target",
+        detail: "its address is at elsewhere.example.net, not at open.example.com, the company targeted",
+        fullName: "Ada Example",
+        title: "Head of Sales",
+        companyDomain: "open.example.com",
+        companyName: "Open Example",
+      },
+    ]);
+    const raw = JSON.stringify(body);
+    assert.equal(raw.includes("ada@example.com"), false, "looked returned an address");
+    assert.equal(raw.includes("ada-handle"), false, "looked returned a profile handle");
+    assert.equal(raw.includes('"keys"'), false, "looked returned keys");
+    assert.equal(raw.includes('"person":'), false, "looked returned the person object");
+    assert.equal((await call("GET", "/v1/runs/00000000-0000-4000-8000-000000000000/looked")).status, 404);
+  });
+
+  it("returns a working-set member with what the completion concluded, and withholds the keys", async () => {
+    const [{ id: findId }] = await rows("insert into core.run (process_key, trigger, actor_type, status) values ('acquisition.source', 'cli', 'system', 'succeeded') returning id");
+    const [{ id: collectId }] = await rows("insert into core.run (process_key, trigger, actor_type, status) values ('acquisition.working_set.collect', 'cli', 'system', 'succeeded') returning id");
+    const [{ id: foundId }] = await rows(
+      `insert into acquisition.sourcing_result (run_id, pass, outcome, detail, person, company, subject, display)
+       values ($1, 'person', 'found', 'found', $2::jsonb, $3::jsonb, 'person:abc', $4::jsonb) returning id`,
+      [
+        findId,
+        JSON.stringify({ subject: "person", keys: [{ kind: "social_profile_handle", network: "net_a", value: "ada-handle" }] }),
+        JSON.stringify({ domain: "open.example.com", name: "Open Example" }),
+        JSON.stringify({ fullName: "Ada Example", title: "Head of Sales" }),
+      ],
+    );
+    await rows(
+      `insert into acquisition.sourcing_result (run_id, pass, outcome, detail, person, company, subject, display)
+       values ($1, 'person', 'off_target', 'its address is at elsewhere.example.net, not at open.example.com, the company targeted',
+         $2::jsonb, $3::jsonb, 'person:abc', $4::jsonb)`,
+      [
+        collectId,
+        JSON.stringify({ subject: "person", keys: [{ kind: "email", value: "ada@example.com" }] }),
+        JSON.stringify({ domain: "open.example.com", name: "Open Example" }),
+        JSON.stringify({ fullName: "Ada Example", title: "Head of Sales" }),
+      ],
+    );
+    const [{ id: setId }] = await rows("insert into acquisition.working_set (key, find_run_id, actor_type) values ('q3', $1, 'system') returning id", [findId]);
+    await rows(
+      "insert into acquisition.working_set_member (working_set_id, sourcing_result_id, status, completed_run_id, actor_type) values ($1, $2, 'included', $3, 'system')",
+      [setId, foundId, collectId],
+    );
+    const res = await call("GET", "/v1/working-sets/q3/members");
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { members: Record<string, unknown>[] };
+    assert.equal(body.members.length, 1);
+    assert.equal(body.members[0]?.completionOutcome, "off_target");
+    assert.equal(body.members[0]?.completionDetail, "its address is at elsewhere.example.net, not at open.example.com, the company targeted");
+    assert.equal(body.members[0]?.personId, null);
+    const raw = JSON.stringify(body);
+    assert.equal(raw.includes("ada@example.com"), false, "members returned an address");
+    assert.equal(raw.includes("ada-handle"), false, "members returned a profile handle");
   });
 
   it("reads a run, and says when there is none", async () => {

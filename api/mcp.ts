@@ -113,6 +113,12 @@ export const tools: readonly McpTool[] = [
   { name: "list_runs", description: "Runs of one process, newest first, at most 100.", method: "get", path: "/v1/runs" },
   { name: "get_run", description: "One run, as recorded.", method: "get", path: "/v1/runs/{id}" },
   {
+    name: "list_run_looked",
+    description: "What one run looked at, oldest first, at most 100: pass, outcome, the reason in words, the name and title shown, the company. Not the person's keys.",
+    method: "get",
+    path: "/v1/runs/{id}/looked",
+  },
+  {
     name: "list_experiments",
     description: "Experiments in one status, by slug, at most 100. Returns experiments only, never message drafts: for those, list_drafts or list_experiment_drafts.",
     method: "get",
@@ -141,7 +147,7 @@ export const tools: readonly McpTool[] = [
   { name: "list_working_sets", description: "Working sets by key, at most 100: how many members are included, set aside, completed, recorded and sealed (0100).", method: "get", path: "/v1/working-sets" },
   {
     name: "list_working_set_members",
-    description: "Members of one working set, oldest first, at most 100: status, reason, the name and title the people source showed, the company, and whether a completion and a seal reached each (0100).",
+    description: "Members of one working set, oldest first, at most 100: status, reason, the name and title the people source showed, the company, whether a completion and a seal reached each, and what that completion concluded (0100).",
     method: "get",
     path: "/v1/working-sets/{key}/members",
   },
@@ -373,6 +379,12 @@ export function createMcp(deps: McpDeps): (req: IncomingMessage, res: ServerResp
           "get_run",
           { description: toolOf("get_run").description, inputSchema: { id: z.string().uuid() } },
           async ({ id }) => show(await invoke(deps, toolOf("get_run"), { id })),
+        );
+
+        server.registerTool(
+          "list_run_looked",
+          { description: toolOf("list_run_looked").description, inputSchema: { id: z.string().uuid() } },
+          async ({ id }) => show(await invoke(deps, toolOf("list_run_looked"), { id })),
         );
 
         server.registerTool(

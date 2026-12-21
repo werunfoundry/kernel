@@ -106,6 +106,10 @@ const world = {
   downFor: new Set<string>(),
   searched: [] as string[],
   completed: [] as string[],
+  /** When true, the find writes a ref and no handle (0104). */
+  findWithoutHandle: false,
+  resolved: [] as string[],
+  resolveFail: new Set<string>(),
   /** Answers submit already holds, keyed by the id collect later reads (0101). */
   jobs: new Map<string, Completion>(),
   /** When set, a submit is accepted without returning a job id. */
@@ -140,6 +144,9 @@ const peopleSource: PeopleSource = {
   provider: "memory-people",
   searchPage: 10,
   searchCost: { amount: 1, unit: "credits" },
+  get resolveCost() {
+    return world.findWithoutHandle ? { amount: 1, unit: "credits" } : { amount: 0, unit: "credits" };
+  },
   async peopleAt({ company }) {
     const domain = company.keys.find((k) => k.kind === "domain")?.value ?? "";
     world.searched.push(domain);
@@ -148,7 +155,9 @@ const peopleSource: PeopleSource = {
         subject: "person" as const,
         keys: [
           { kind: "social_profile_id", network: "net_a", value: p.id },
-          { kind: "social_profile_handle", network: "net_a", value: p.handle },
+          ...(world.findWithoutHandle
+            ? [{ kind: "social_profile_ref", network: "net_a", value: `ref-${p.id}` }]
+            : [{ kind: "social_profile_handle", network: "net_a", value: p.handle }]),
           ...(p.known ? [{ kind: "email", value: p.known }] : []),
         ],
       },
@@ -159,6 +168,15 @@ const peopleSource: PeopleSource = {
       items,
       cost: { amount: items.length, unit: "credits" },
     });
+  },
+  async resolveHandle({ identity }, ctx) {
+    if (ctx.dryRun) return { ok: false, error: { code: "invalid", message: "a rehearsal does not resolve", retryable: false } };
+    const ref = identity.keys.find((k) => k.kind === "social_profile_ref")?.value ?? "";
+    world.resolved.push(ref);
+    if (world.resolveFail.has(ref)) return { ok: false, error: { code: "not_found", message: "the identifier is unknown", retryable: false } };
+    const someone = [...world.people.values()].flat().find((p) => `ref-${p.id}` === ref);
+    if (!someone) return { ok: false, error: { code: "not_found", message: "the identifier is unknown", retryable: false } };
+    return ok({ handle: someone.handle, cost: { amount: 1, unit: "credits" } });
   },
 };
 
@@ -311,6 +329,9 @@ beforeEach(async () => {
   world.downFor = new Set();
   world.searched = [];
   world.completed = [];
+  world.findWithoutHandle = false;
+  world.resolved = [];
+  world.resolveFail = new Set();
   world.jobs = new Map();
   world.submitWithoutId = false;
   world.pending = new Set();
@@ -1086,7 +1107,7 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
       (await members()).map((m) => [m.person_id, m.completed_run_id]),
       ids.map((p) => [p.id, r.runId]),
     );
-    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2, collected: 2, remainingToSubmit: 0, pendingCollect: 0 });
+    assert.deepEqual(r.workingSet, { key: "q3", included: 2, setAside: 0, completed: 2, collected: 2, remainingToSubmit: 0, remainingToResolve: 0, pendingCollect: 0 });
     assert.equal((await client.query("select process_key from core.run where id = $1", [r.runId])).rows[0].process_key, "acquisition.working_set.collect");
   });
 
@@ -1207,7 +1228,8 @@ describe("submit, then collect (decision 0101)", { skip: base ? false : "TEST_DA
     assert.equal(first.workingSet?.submitted, 2);
     assert.equal(first.workingSet?.completed, 0, "submit named what it posted as completed");
     assert.equal(first.workingSet?.collected, undefined);
-    assert.deepEqual(first.spent, [], "submit cannot report a spend: the source bills on the result");
+    assert.deepEqual(first.spent, [], "submit cannot report a completion spend: the source bills on the result");
+    assert.equal(first.workingSet?.remainingToResolve, 0);
     assert.deepEqual(world.completed, ["ada", "bo"]);
     await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no member of working set q3 is left to submit/.test(e.message));
     assert.deepEqual(world.completed, ["ada", "bo"], "a second submit POSTed again");
@@ -1295,6 +1317,130 @@ describe("submit, then collect (decision 0101)", { skip: base ? false : "TEST_DA
   it("complete refuses: completing submits, then collects", async () => {
     await run({ find: { key: "q3" } });
     await assert.rejects(completeWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /completing submits, then collects/.test(e.message));
+  });
+});
+
+describe("submit resolves the handle the find did not write (decision 0104)", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
+  const deps = () => ({ db, registry, identity, fingerprints: fingerprinter("T1", { T1: SECRET }, [], identity), now: () => NOW });
+  const req = (over: Partial<CompleteRequest> = {}): CompleteRequest => ({
+    key: "q3",
+    maxPeople: 10,
+    want: ["email"],
+    protectedMaxAgeMinutes: 60,
+    dryRun: false,
+    trigger: "cli",
+    actor: { type: "human", id: "an operator" },
+    ...over,
+  });
+
+  beforeEach(() => {
+    world.findWithoutHandle = true;
+    world.people = new Map([
+      [
+        "open.example.com",
+        [
+          { id: "101", handle: "ada", name: "Ada", title: "Head of Sales", email: "ada@open.example.com" },
+          { id: "102", handle: "bo", name: "Bo", title: "Engineer", email: "bo@open.example.com" },
+        ],
+      ],
+    ]);
+  });
+
+  it("a dry submit announces the resolutions it would make, and resolves nothing", async () => {
+    await run({ find: { key: "q3" } });
+    const r = await submitWorkingSet(deps(), req({ dryRun: true }));
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.deepEqual(world.resolved, [], "a dry submit resolved a handle");
+    assert.equal(r.workingSet?.wouldResolve, 2);
+    assert.deepEqual(r.workingSet?.resolutionCost, { amount: 2, unit: "credits" });
+    assert.ok(r.looked.every((l) => /would resolve the handle at 1 credits/.test(l.detail ?? "")), JSON.stringify(r.looked.map((l) => l.detail)));
+    assert.deepEqual(r.spent, []);
+  });
+
+  it("commits each handle before the POST, and a later submit does not resolve it again", async () => {
+    await run({ find: { key: "q3" } });
+    const url = new URL(base!);
+    url.pathname = `/${database}`;
+    const other = new Client({ connectionString: url.toString() });
+    await other.connect();
+    const original = enrichment.submit.bind(enrichment);
+    enrichment.submit = async (request, ctx) => {
+      const rows = (await other.query("select handle from acquisition.working_set_resolution")).rows as { handle: string | null }[];
+      const handle = request.identity.keys.find((k) => k.kind === "social_profile_handle")?.value;
+      assert.ok(handle && rows.some((r) => r.handle === handle), "the POST ran before the resolved handle was committed");
+      return original(request, ctx);
+    };
+    try {
+      const first = await submitWorkingSet(deps(), req());
+      assert.equal(first.status, "succeeded", first.stoppedBy);
+      assert.deepEqual(world.resolved, ["ref-101", "ref-102"]);
+      assert.equal(first.workingSet?.resolved, 2);
+      assert.equal(first.workingSet?.remainingToSubmit, 0);
+      assert.equal(first.workingSet?.remainingToResolve, 0);
+      assert.deepEqual(first.spent, [{ provider: "memory-people", amount: 2, unit: "credits" }]);
+    } finally {
+      enrichment.submit = original;
+      await other.end();
+    }
+    world.resolved = [];
+    await collectWorkingSet(deps(), req());
+    assert.deepEqual(world.resolved, [], "collect resolved a handle");
+  });
+
+  it("a submit killed after a handle was committed does not pay for that resolution again", async () => {
+    await run({ find: { key: "q3" } });
+    const original = enrichment.submit.bind(enrichment);
+    let posts = 0;
+    enrichment.submit = async (request, ctx) => {
+      posts++;
+      if (posts === 1) throw new Error("the host died before the first POST");
+      return original(request, ctx);
+    };
+    try {
+      await assert.rejects(submitWorkingSet(deps(), req()), /the host died before the first POST/);
+    } finally {
+      enrichment.submit = original;
+    }
+    assert.deepEqual(world.resolved, ["ref-101"]);
+    const handles = (await client.query("select handle from acquisition.working_set_resolution order by handle")).rows as { handle: string }[];
+    assert.deepEqual(handles.map((r) => r.handle), ["ada"]);
+    world.resolved = [];
+    const second = await submitWorkingSet(deps(), req());
+    assert.equal(second.status, "succeeded", second.stoppedBy);
+    assert.deepEqual(world.resolved, ["ref-102"], "a committed handle was resolved again");
+    assert.equal(second.workingSet?.remainingToResolve, 0);
+    assert.equal(second.workingSet?.remainingToSubmit, 0);
+  });
+
+  it("remainingToSubmit says whether calling again pays for resolution", async () => {
+    await run({ find: { key: "q3" } });
+    const original = peopleSource.resolveHandle!.bind(peopleSource);
+    let n = 0;
+    peopleSource.resolveHandle = async (request, ctx) => {
+      n++;
+      if (n === 2) return { ok: false, error: { code: "unavailable", message: "resolution timed out", retryable: true } };
+      return original(request, ctx);
+    };
+    try {
+      const first = await submitWorkingSet(deps(), req());
+      assert.equal(first.status, "failed");
+      assert.equal(first.workingSet?.remainingToSubmit, 1);
+      assert.equal(first.workingSet?.remainingToResolve, 1, "the operator cannot tell whether calling again pays for resolution");
+    } finally {
+      peopleSource.resolveHandle = original;
+    }
+  });
+
+  it("a resolution that fails is a refusal, and is not resolved again", async () => {
+    await run({ find: { key: "q3" } });
+    world.resolveFail.add("ref-101");
+    const first = await submitWorkingSet(deps(), req());
+    assert.equal(first.status, "succeeded", first.stoppedBy);
+    assert.ok(first.looked.some((l) => l.outcome === "unreachable" && /no longer resolves/.test(l.detail ?? "")), JSON.stringify(first.looked));
+    assert.deepEqual(world.completed, ["bo"]);
+    world.resolved = [];
+    await assert.rejects(submitWorkingSet(deps(), req()), (e: Error) => e instanceof Refused && /no member of working set q3 is left to submit/.test(e.message));
+    assert.deepEqual(world.resolved, [], "a refused resolution was tried again");
   });
 });
 

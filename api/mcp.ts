@@ -210,7 +210,7 @@ export const tools: readonly McpTool[] = [
   {
     name: "submit",
     description:
-      "Submit a working set: POST one job per member still to ask, write the ledger, return how many remain. Idempotent. completed is the set as it stands; submitted is what this call posted. No spent: the source bills on the result. Dry unless live; live only when the instance's manifest names a completeCeiling. Needs a verified attestation and a registry (0101).",
+      "Submit a working set: POST one job per member still to ask, write the ledger, return how many remain. When the find wrote no handle, resolve it first and commit each handle before the POST. Idempotent. completed is the set as it stands; submitted is what this call posted. remainingToResolve is how many still need a paid resolution. A dry submit announces the resolutions it would make. spent names resolution when it billed. Dry unless live; live only when the instance's manifest names a completeCeiling. Needs a verified attestation and a registry (0101, 0104).",
     method: "post",
     path: SUBMIT_PATH,
   },

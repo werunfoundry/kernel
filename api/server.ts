@@ -813,6 +813,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
           kept: report.looked.filter((l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated")).length,
           ...(report.workingSet ? { workingSet: report.workingSet } : {}),
+          ...(report.spent.length ? { spent: report.spent } : {}),
         },
       };
     },

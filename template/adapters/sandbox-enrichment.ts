@@ -33,6 +33,7 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options }) => {
     finds: ["email"],
     searchPage: 25,
     searchCost: { amount: 0, unit: "credits" },
+    resolveCost: { amount: 0, unit: "credits" },
 
     async probe(): Promise<CallResult<void>> {
       const data = loadData(options.dataFile);

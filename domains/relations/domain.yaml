@@ -26,6 +26,14 @@ identityKeys:
     subject: person
     immutable: false
     networked: true
+  # The identifier a find writes when it did not write a handle. Completion
+  # resolves the handle from it (0104). Mutable — the same profile can carry
+  # two spellings — so it is evidence, never the key two identities are
+  # matched on.
+  - kind: social_profile_ref
+    subject: person
+    immutable: false
+    networked: true
   # A number as the provider wrote it — `+33 1 42 86 82 82` and
   # `+33142868282` are two values, because nothing normalises a number yet.
   # Mutable, so two spellings are at worst two pieces of evidence, never a

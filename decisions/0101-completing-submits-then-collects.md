@@ -1,5 +1,11 @@
 # 0101 — Completing submits, then collects
 
+> Completed by [0104](0104-completion-resolves-the-handle-the-find-did-not-write.md):
+> when the find wrote no handle, submit resolves it for the members it
+> would POST, one each, and commits each handle before the enrichment
+> POST. Resolution is not counted in `surface.completeCeiling`. An
+> identifier that no longer resolves is a refusal with its reason.
+
 Completes [0100](0100-a-working-set-is-selection-before-the-seal.md).
 0100 made completing a second run that spends only for members still
 included and not yet completed, in one pass that waits on the enrichment

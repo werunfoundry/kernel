@@ -59,6 +59,12 @@ export interface PeopleSource extends Contract {
    */
   readonly searchCost: Cost;
   /**
+   * What one handle resolution costs (0104). A source whose find already
+   * writes the handle declares `{ amount: 0, unit: "credits" }`. A rehearsal
+   * of submit prices resolution from this, without calling `resolveHandle`.
+   */
+  readonly resolveCost: Cost;
+  /**
    * The people at one company, a page at a time. `company` is an identity of
    * subject `company`; an adapter that recognises none of its keys refuses
    * as `invalid` rather than answering for a company it did not identify.
@@ -73,4 +79,13 @@ export interface PeopleSource extends Contract {
     },
     ctx: CallContext,
   ): Promise<CallResult<PeoplePage>>;
+  /**
+   * Resolves the handle from the identifier the find wrote (0104). Called
+   * only when the identity has no handle. A dry run does not call this.
+   * Absent when `resolveCost` is zero: the find already wrote the handle.
+   */
+  resolveHandle?(
+    request: { identity: Identity },
+    ctx: CallContext,
+  ): Promise<CallResult<{ handle: string; cost?: Cost }>>;
 }

@@ -34,6 +34,7 @@ const state = {
   employees: [] as Record<string, unknown>[],
   next: null as string | null,
   contact: {} as Record<string, unknown>,
+  resolved: {} as Record<string, unknown>,
   forceStatus: 0,
   hang: false,
 };
@@ -75,6 +76,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return reply(200, { items: state.employees }, state.next ? { "x-pagination-next": state.next } : {});
   }
   if (req.method === "POST" && url.pathname === "/actions/linkedin-extract-contact/run/live") return reply(200, state.contact);
+  if (req.method === "POST" && url.pathname === "/actions/linkedin-extract-linkedin-profile-handle/run/live") {
+    return reply(200, state.resolved);
+  }
   return reply(404, { message: `fake has no ${req.method} ${url.pathname}` });
 }
 
@@ -96,6 +100,7 @@ beforeEach(() => {
   state.employees = [];
   state.next = null;
   state.contact = {};
+  state.resolved = {};
   state.forceStatus = 0;
   state.hang = false;
   seen = [];
@@ -136,6 +141,7 @@ describe("peopleAt", () => {
     const a = adapter();
     assert.equal(a.searchPage, 10);
     assert.deepEqual(a.searchCost, { amount: 1, unit: "credits" });
+    assert.deepEqual(a.resolveCost, { amount: 1, unit: "credits" });
   });
 
   it("refuses a company known only by its domain, calling nobody — finding one from a domain would be a guess", async () => {
@@ -216,6 +222,38 @@ describe("errors", () => {
     state.forceStatus = 429;
     const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "rate_limited" && r.error.retryAfterMs === 12_000, JSON.stringify(r));
+  });
+});
+
+describe("resolveHandle", () => {
+  const asked: Identity = {
+    subject: "person",
+    keys: [
+      { kind: "social_profile_id", network: "net_a", value: "101" },
+      { kind: "social_profile_ref", network: "net_a", value: "ACwExampleRef" },
+    ],
+  };
+
+  it("refuses a dry run, calling nobody — a rehearsal does not resolve (0104)", async () => {
+    const r = await adapter().resolveHandle!({ identity: asked }, ctx(true));
+    assert.ok(!r.ok && r.error.code === "invalid" && /does not resolve/.test(r.error.message), JSON.stringify(r));
+    assert.equal(seen.length, 0);
+  });
+
+  it("asks by the ref the find wrote, and returns the handle", async () => {
+    state.resolved = { linkedin_profile_handle: "ada-example", linkedin_profile_id: 101 };
+    const r = await adapter().resolveHandle!({ identity: asked }, ctx(false));
+    assert.ok(r.ok, JSON.stringify(r));
+    if (!r.ok) return;
+    assert.equal(r.value.handle, "ada-example");
+    assert.deepEqual(r.value.cost, { amount: 1, unit: "credits" });
+    assert.deepEqual(seen[0]?.body, { input: { sales_navigator_profile_id: "ACwExampleRef" }, identity_mode: "auto" });
+  });
+
+  it("refuses when the source returns no handle, writing nothing approximate", async () => {
+    state.resolved = { linkedin_profile_id: 101 };
+    const r = await adapter().resolveHandle!({ identity: asked }, ctx(false));
+    assert.ok(!r.ok && r.error.code === "not_found" && /no longer resolves/.test(r.error.message), JSON.stringify(r));
   });
 });
 
@@ -317,6 +355,7 @@ const ALLOWED = [
   "GET /workspaces",
   "POST /actions/linkedin-search-company-employees/run/live",
   "POST /actions/linkedin-extract-contact/run/live",
+  "POST /actions/linkedin-extract-linkedin-profile-handle/run/live",
 ].sort();
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");

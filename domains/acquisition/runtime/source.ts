@@ -12,12 +12,14 @@
  * 1. **Protection**, read whole and fresh (0019). Unreadable stops the run.
  * 2. **The company pass**, before any search credit is spent, and only as far as the
  *    run needs (decision 0043): candidates are read in batches of twenty,
- *    skipping what a previous live run already examined; a protected
- *    company, or one the CRM already knows, is excluded, and its people are
- *    never looked up. The pass stops once enough companies survive for
- *    `maxPeople` at `peoplePerCompany`, with a margin, or when the candidates
- *    run out, and says which. A CRM that cannot answer stops the run here —
- *    before any search credit is spent, not halfway through.
+ *    skipping what a previous live run already examined, and skipping a host
+ *    this run has already taken — two rows of one host are one company, as
+ *    the cursor already treats them; a protected company, or one the CRM
+ *    already knows, is excluded, and its people are never looked up. The
+ *    pass stops once enough companies survive for `maxPeople` at
+ *    `peoplePerCompany`, with a margin, or when the candidates run out, and
+ *    says which. A CRM that cannot answer stops the run here — before any
+ *    search credit is spent, not halfway through.
  * 3. **People**, from the people source, up to the run's ceiling.
  * 4. **Completion**, through the enrichment sources in sequence (0030). Each
  *    person completed counts against `maxPeople`, which is required: a paid
@@ -172,10 +174,18 @@ export interface SourceReport {
   /**
    * How far the company pass went (0043): the companies it wanted to
    * survive, those that did, how many candidates it examined, how many it
-   * skipped because a previous live run had examined them, and whether the
+   * skipped because a previous live run had examined them, how many it
+   * skipped because this run had already taken that host, and whether the
    * candidates ran out before enough survived.
    */
-  companyPass: { wanted: number; survived: number; examined: number; skippedAsExamined: number; exhausted: boolean };
+  companyPass: {
+    wanted: number;
+    survived: number;
+    examined: number;
+    skippedAsExamined: number;
+    skippedAsDuplicate: number;
+    exhausted: boolean;
+  };
   /** Every company and person looked at, in order. */
   looked: Looked[];
   /** People searches made, one per company sourced. */
@@ -319,6 +329,7 @@ export function sourcingRunSummary(report: SourceReport): RunSummary {
       survived: report.companyPass.survived,
       examined: report.companyPass.examined,
       skippedAsExamined: report.companyPass.skippedAsExamined,
+      skippedAsDuplicate: report.companyPass.skippedAsDuplicate,
     },
     peopleSearches: report.peopleSearches,
     peopleTaken: report.peopleTaken,
@@ -415,7 +426,7 @@ export function emptyReport(runId: string, dryRun: boolean): SourceReport {
     protectedAccounts: 0,
     protectedRows: 0,
     candidates: 0,
-    companyPass: { wanted: 0, survived: 0, examined: 0, skippedAsExamined: 0, exhausted: false },
+    companyPass: { wanted: 0, survived: 0, examined: 0, skippedAsExamined: 0, skippedAsDuplicate: 0, exhausted: false },
     protectionHits: [],
     looked: [],
     peopleSearches: 0,
@@ -786,6 +797,9 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
 
     const wanted = companiesWanted(request.maxPeople, perCompany);
     const examined = await examinedBefore(deps.db);
+    // Hosts this run has already taken into a batch. The cursor is a set of
+    // hosts (0043); two rows of one host in the same run are the same company.
+    const seenThisRun = new Set<string>();
     const items = candidates.value.items;
     report.companyPass.wanted = wanted;
     let next = 0;
@@ -799,6 +813,13 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
           report.companyPass.skippedAsExamined++;
           continue;
         }
+        // Compared as the host, not as the raw string (0028): a URL and a
+        // bare domain of the same company are one search, and one bill.
+        if (host && seenThisRun.has(host)) {
+          report.companyPass.skippedAsDuplicate++;
+          continue;
+        }
+        if (host) seenThisRun.add(host);
         batch.push(company);
       }
       report.companyPass.examined += batch.length;

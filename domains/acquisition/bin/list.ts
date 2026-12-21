@@ -9,7 +9,7 @@
  *
  * From the people a live sourcing run kept, from a file with one address
  * or domain per line, each naming a recorded subject, or from the members
- * of a working set still included, recorded by a completion, and sealed in
+ * of a working set still included, recorded as a person, and sealed in
  * no list yet (decision 0100). Never from a live query: the list is frozen,
  * and where its members came from is kept beside it.
  *

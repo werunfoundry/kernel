@@ -6,6 +6,11 @@
 > The ceiling stays a bound on spend. A spend refuses while another spend
 > is open on the same object. A person adopts an orphan job id; an orphan
 > run is abandoned, not cancelled.
+>
+> Superseded in part by [0103](0103-finding-spends-a-rehearsal-does-not-and-the-host-names-the-bound.md):
+> finding spends. The host names `findCeiling` on billed search results.
+> A rehearsal of a find does not call the people source. The target-list
+> reads of that rehearsal still bill the warehouse.
 
 Supersedes in part [0098](0098-a-surface-may-start-what-stays-inside-and-names-what-leaves.md):
 0098 refused every live spend from a surface. A surface may complete a

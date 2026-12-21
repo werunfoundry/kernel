@@ -147,13 +147,16 @@ describe("kernel-source --scheduled", { skip: base ? false : "TEST_DATABASE_URL 
   });
 
   it("with --scheduled, keeps accounts and omits person identifiers; without it, they print", async () => {
-    const hand = await run(baseArgs);
+    // A rehearsal lists no person (0103). The silence this test pins is the
+    // live report's.
+    const live = [...baseArgs, "--live"];
+    const hand = await run(live);
     assert.equal(hand.status, 0, hand.out);
     assert.match(hand.out, /protected accounts read:/);
     assert.match(hand.out, /@open\.example\.com/);
 
     await client.query("truncate core.run cascade");
-    const scheduled = await run([...baseArgs, "--scheduled"]);
+    const scheduled = await run([...live, "--scheduled"]);
     assert.equal(scheduled.status, 0, scheduled.out);
     assert.match(scheduled.out, /protected accounts read:/);
     assert.equal(/@open\.example\.com/.test(scheduled.out), false, scheduled.out);
@@ -165,7 +168,7 @@ describe("kernel-source --scheduled", { skip: base ? false : "TEST_DATABASE_URL 
     const unguarded = join(import.meta.dirname, `source-people-${process.pid}.ts`);
     writeFileSync(unguarded, source.replace(peopleGuard, unguardedPeople));
     try {
-      const r = await run([...baseArgs, "--scheduled"], { file: unguarded });
+      const r = await run([...baseArgs, "--live", "--scheduled"], { file: unguarded });
       assert.equal(r.status, 0, r.out);
       assert.match(r.out, /@open\.example\.com/, "removing peopleDetail leaks person lines under --scheduled");
     } finally {

@@ -85,6 +85,12 @@ export interface ApiDeps {
    * nothing. The entry forwards it; no request can set or raise it.
    */
   surface?: SurfaceAllowance;
+  /**
+   * How many people a sourcing rehearsal looks up at each company, as the
+   * instance named it. Absent, the run takes the page the people source
+   * declared. A request may still name `perCompany`.
+   */
+  peoplePerCompany?: number;
 }
 
 type Reply = { status: number; body: unknown };
@@ -638,7 +644,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
     method: "post",
     path: SOURCE_PATH,
     /** Rehearsal only (0098). A surface does not spend. */
-    handler: async ({ db, fingerprints, registry, identity }, { body, attestation: claims }) => {
+    handler: async ({ db, fingerprints, registry, identity, peoplePerCompany }, { body, attestation: claims }) => {
       if (!claims) return { status: 403, body: { refused: PERSON_REFUSED } };
       const b = object(body);
       const allowed = new Set(["maxAge", "maxPeople", "want", "perCompany", "limit", "live"]);
@@ -661,7 +667,11 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           actor: { type: "human", id: claims.sub },
           ...(claims.email ? { actorLabel: claims.email } : {}),
           ...(b.limit !== undefined ? { query: { limit: integer(b.limit, "limit", 1) } } : {}),
-          ...(b.perCompany !== undefined ? { peoplePerCompany: integer(b.perCompany, "perCompany", 1) } : {}),
+          ...(b.perCompany !== undefined
+            ? { peoplePerCompany: integer(b.perCompany, "perCompany", 1) }
+            : typeof peoplePerCompany === "number"
+              ? { peoplePerCompany }
+              : {}),
         },
       );
       return {
@@ -673,6 +683,7 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
           ...(report.stoppedBy ? { stoppedBy: report.stoppedBy } : {}),
           kept: report.looked.filter((l) => l.pass === "person" && (l.outcome === "kept" || l.outcome === "simulated")).length,
           spent: report.spent,
+          ...(report.rehearsal ? { rehearsal: report.rehearsal } : {}),
         },
       };
     },

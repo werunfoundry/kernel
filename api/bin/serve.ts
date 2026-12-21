@@ -69,6 +69,7 @@ async function main(): Promise<number> {
       registry: booted.registry,
       identity: booted.identity,
       ...(booted.manifest.surface ? { surface: booted.manifest.surface } : {}),
+      ...(typeof booted.manifest.peoplePerCompany === "number" ? { peoplePerCompany: booted.manifest.peoplePerCompany } : {}),
     }),
   );
   server.listen(port, host, () => console.log(`api: listening on ${host}:${port}`));

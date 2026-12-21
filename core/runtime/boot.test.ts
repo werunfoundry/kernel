@@ -456,6 +456,51 @@ describe("booting an instance", () => {
     assert.match(messages(r).join("\n"), /networks\.0/);
   });
 
+  it("carries the find ceiling the instance names (0103)", async () => {
+    const root = instance({ "manifest.yaml": manifest(["enabledDomains: [relations]", "providers: []", "findCeiling: 400"]) }, ["relations"]);
+    const r = await boot({ root, env: ENV });
+    assert.equal(r.ok, true, JSON.stringify(r.issues));
+    if (!r.ok) return;
+    assert.equal(r.manifest.findCeiling, 400);
+  });
+
+  it("carries the people per company the instance names (0103)", async () => {
+    const root = instance({ "manifest.yaml": manifest(["enabledDomains: [relations]", "providers: []", "peoplePerCompany: 25"]) }, ["relations"]);
+    const r = await boot({ root, env: ENV });
+    assert.equal(r.ok, true, JSON.stringify(r.issues));
+    if (!r.ok) return;
+    assert.equal(r.manifest.peoplePerCompany, 25);
+  });
+
+  it("boots when peoplePerCompany equals the page the people source declared (0103)", async () => {
+    const root = instance({
+      "manifest.yaml": manifest([
+        "enabledDomains: [relations]",
+        "providers:",
+        "  - { contract: people_source, adapter: ./adapters/people.mjs, env: [] }",
+        "peoplePerCompany: 10",
+      ]),
+      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' } });\n",
+    }, ["relations"]);
+    const r = await boot({ root, env: ENV });
+    assert.equal(r.ok, true, JSON.stringify(r.issues));
+  });
+
+  it("refuses peoplePerCompany above the page the people source declared, before anything is served (0103)", async () => {
+    const root = instance({
+      "manifest.yaml": manifest([
+        "enabledDomains: [relations]",
+        "providers:",
+        "  - { contract: people_source, adapter: ./adapters/people.mjs, env: [] }",
+        "peoplePerCompany: 25",
+      ]),
+      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' } });\n",
+    }, ["relations"]);
+    const r = await boot({ root, env: ENV });
+    assert.equal(r.ok, false);
+    assert.match(messages(r).join("\n"), /peoplePerCompany is 25, more than the page of 10/);
+  });
+
   it("carries the ceiling a surface may complete within, as the instance names it (0100)", async () => {
     const root = instance({ "manifest.yaml": manifest(["enabledDomains: [relations]", "providers: []", "surface: { completeCeiling: 25 }"]) }, ["relations"]);
     const r = await boot({ root, env: ENV });

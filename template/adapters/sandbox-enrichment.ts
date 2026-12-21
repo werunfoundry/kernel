@@ -31,6 +31,8 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options }) => {
   return {
     provider: "sandbox-enrichment",
     finds: ["email"],
+    searchPage: 25,
+    searchCost: { amount: 0, unit: "credits" },
 
     async probe(): Promise<CallResult<void>> {
       const data = loadData(options.dataFile);
@@ -49,7 +51,7 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options }) => {
           identity: { subject: "person", keys: keysOf(p) },
           display: { fullName: p.name, ...(p.title ? { title: p.title } : {}) },
         }));
-      return { ok: true, value: { items, asOf: new Date().toISOString() } };
+      return { ok: true, value: { items, asOf: new Date().toISOString(), cost: { amount: 0, unit: "credits" } } };
     },
 
     async complete({ identity }) {

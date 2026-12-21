@@ -71,6 +71,8 @@ export type McpDeps = {
   identity?: IdentityVocabulary;
   /** The manifest's ceiling on what a surface may complete (0100); absent, it spends nothing. */
   surface?: SurfaceAllowance;
+  /** How many people a sourcing rehearsal looks up at each company, as the instance named it. */
+  peoplePerCompany?: number;
 };
 
 const SURFACE_ACT_NAMES = new Set(

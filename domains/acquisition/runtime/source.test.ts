@@ -138,22 +138,26 @@ const targetList: TargetList = {
 
 const peopleSource: PeopleSource = {
   provider: "memory-people",
+  searchPage: 10,
+  searchCost: { amount: 1, unit: "credits" },
   async peopleAt({ company }) {
     const domain = company.keys.find((k) => k.kind === "domain")?.value ?? "";
     world.searched.push(domain);
+    const items = (world.people.get(domain) ?? []).map((p) => ({
+      identity: {
+        subject: "person" as const,
+        keys: [
+          { kind: "social_profile_id", network: "net_a", value: p.id },
+          { kind: "social_profile_handle", network: "net_a", value: p.handle },
+          ...(p.known ? [{ kind: "email", value: p.known }] : []),
+        ],
+      },
+      display: { fullName: p.name, ...(p.title ? { title: p.title } : {}) },
+    }));
     return ok({
       asOf: minutesAgo(60),
-      items: (world.people.get(domain) ?? []).map((p) => ({
-        identity: {
-          subject: "person",
-          keys: [
-            { kind: "social_profile_id", network: "net_a", value: p.id },
-            { kind: "social_profile_handle", network: "net_a", value: p.handle },
-            ...(p.known ? [{ kind: "email", value: p.known }] : []),
-          ],
-        },
-        display: { fullName: p.name, ...(p.title ? { title: p.title } : {}) },
-      })),
+      items,
+      cost: { amount: items.length, unit: "credits" },
     });
   },
 };
@@ -260,6 +264,7 @@ const request = (over: Partial<SourceRequest> = {}): SourceRequest => ({
   dryRun: false,
   trigger: "cli",
   actor: { type: "system", id: "test" },
+  findCeiling: 10_000,
   ...over,
 });
 const run = (
@@ -326,7 +331,11 @@ describe("the sourcing path", { skip: base ? false : "TEST_DATABASE_URL is not s
     assert.equal(r.status, "succeeded", r.stoppedBy);
     assert.deepEqual(kept(r), ["ada@open.example.com", "any@open.example.com"]);
     assert.deepEqual(await recorded(), ["ada@open.example.com", "any@open.example.com"]);
-    assert.deepEqual(r.spent, [{ provider: "memory-paid", amount: 2, unit: "credits" }]);
+    assert.deepEqual(r.spent, [
+      { provider: "memory-people", amount: 2, unit: "credits" },
+      { provider: "memory-paid", amount: 2, unit: "credits" },
+    ]);
+    assert.equal(r.findCost, 2);
     assert.deepEqual(r.looked[1]?.said?.map((s) => s.status), ["CATCH_ALL"]);
     assert.deepEqual(await outcomes(r.runId), [
       { pass: "person", outcome: "kept", has_person: true },
@@ -610,11 +619,22 @@ describe("before paying", { skip: base ? false : "TEST_DATABASE_URL is not set" 
 });
 
 describe("a dry run", { skip: base ? false : "TEST_DATABASE_URL is not set" }, () => {
-  it("records nobody, pays for nothing, and keeps its outcomes", async () => {
+  it("takes the declared page when peoplePerCompany is omitted (0103)", async () => {
+    const r = await run({ dryRun: true });
+    assert.equal(r.companyPass.wanted, companiesWanted(10, 10));
+  });
+
+  it("records nobody, calls no people source, and announces the bill (0103)", async () => {
     const r = await run({ dryRun: true });
     assert.equal(r.status, "succeeded", r.stoppedBy);
-    assert.deepEqual([world.completed, await recorded()], [[], []]);
-    assert.deepEqual((await outcomes(r.runId)).map((o) => o.outcome), ["simulated", "simulated"]);
+    assert.deepEqual([world.searched, world.completed, await recorded()], [[], [], []]);
+    assert.deepEqual(r.spent, []);
+    assert.deepEqual(r.rehearsal, {
+      companies: ["open.example.com"],
+      billedResults: 10,
+      cost: { amount: 10, unit: "credits" },
+    });
+    assert.equal((await outcomes(r.runId)).filter((o) => o.pass === "person").length, 0);
     assert.equal((await runRow(r.runId)).dry_run, true);
   });
 
@@ -624,11 +644,13 @@ describe("a dry run", { skip: base ? false : "TEST_DATABASE_URL is not set" }, (
     assert.ok(row.summary, "a dry run left summary null");
     assert.deepEqual(row.summary, sourcingRunSummary(r));
     assert.equal(row.summary.candidates, 1);
-    assert.equal(row.summary.kept, 2);
+    assert.equal(row.summary.kept, 0);
     assert.equal((row.summary.companyPass as { examined: number }).examined, 1);
-    assert.equal(row.summary.peopleSearches, 1);
-    assert.equal(row.summary.peopleTaken, 2);
-    assert.equal(row.summary.completions, 2);
+    assert.equal(row.summary.peopleSearches, 0);
+    assert.equal(row.summary.peopleTaken, 0);
+    assert.equal(row.summary.completions, 0);
+    assert.equal(row.summary.billedResults, 10);
+    assert.equal(row.summary.rehearsalCost, 10);
   });
 
   it("leaves summary null when Finish is not passed one — the call is what writes it", async () => {
@@ -855,7 +877,7 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
     ]);
   });
 
-  it("writes everyone past the free exclusions as found, pays for nothing, and makes the set of them, included", async () => {
+  it("writes everyone past the free exclusions as found, pays for the search, and makes the set of them, included", async () => {
     world.people.get("open.example.com")!.push({ id: "104", handle: "eve", name: "Eve", known: "eve@customer.example.org", email: "eve@customer.example.org" });
     const r = await run({ find: { key: "q3", description: "a first look" } });
     assert.equal(r.status, "succeeded", r.stoppedBy);
@@ -876,6 +898,34 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
       ],
     );
     assert.equal((await runRow(r.runId)).summary?.found, 2);
+    assert.equal(r.findCost, 3);
+    assert.equal((await runRow(r.runId)).summary?.findCost, 3);
+  });
+
+  it("refuses a live find when the instance names no findCeiling, before a run is opened (0103)", async () => {
+    const before = await runsOf("acquisition.source");
+    await assert.rejects(run({ find: { key: "q3" }, findCeiling: undefined }), (e: Error) => e instanceof Refused && /names no findCeiling/.test(e.message));
+    assert.equal(await runsOf("acquisition.source"), before);
+    assert.deepEqual(world.searched, []);
+  });
+
+  it("refuses peoplePerCompany above the declared page, before a run is opened (0103)", async () => {
+    const before = await runsOf("acquisition.source");
+    await assert.rejects(
+      run({ find: { key: "q3" }, peoplePerCompany: 25 }),
+      (e: Error) => e instanceof Refused && /peoplePerCompany is 25, more than the page of 10/.test(e.message),
+    );
+    assert.equal(await runsOf("acquisition.source"), before);
+    assert.deepEqual(world.searched, []);
+  });
+
+  it("refuses a live find whose asked bill exceeds findCeiling, naming both numbers, and searches nobody (0103)", async () => {
+    // maxPeople 10 at 5 per company wants 3 companies; the declared page is 10; 30 billed results.
+    await assert.rejects(
+      run({ find: { key: "q3" }, findCeiling: 20, peoplePerCompany: 5 }),
+      (e: Error) => e instanceof Refused && /30 billed results planned/.test(e.message) && /ceiling of 20/.test(e.message),
+    );
+    assert.deepEqual(world.searched, []);
   });
 
   it("advances the cursor: what a live find examined, a later run does not ask about again", async () => {
@@ -888,8 +938,10 @@ describe("the working set: find, then complete (decision 0100)", { skip: base ? 
 
   it("makes no set on a dry find, and its rows count for no cursor", async () => {
     const r = await run({ find: { key: "q3" }, dryRun: true });
-    assert.deepEqual((await outcomes(r.runId)).map((o) => o.outcome), ["found", "found"]);
+    assert.deepEqual(world.searched, []);
+    assert.deepEqual((await outcomes(r.runId)).filter((o) => o.pass === "person"), []);
     assert.equal(r.workingSet, undefined);
+    assert.equal(r.rehearsal?.billedResults, 10);
     assert.deepEqual((await client.query("select key from acquisition.working_set")).rows, []);
     world.searched = [];
     await run();

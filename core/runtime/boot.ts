@@ -188,6 +188,20 @@ export async function boot(options: BootOptions): Promise<BootResult> {
     }
   }
 
+  // One search per company holds only up to the page the people source
+  // declared. Above it the planned bill undercounts, or the run delivers
+  // fewer people than asked (0103). Refuse before anything is served.
+  const perCompany = validated.manifest?.peoplePerCompany;
+  if (typeof perCompany === "number") {
+    for (const r of resolved?.registry?.list() ?? []) {
+      if (r.contract !== "people_source") continue;
+      const page = (r.adapter as { searchPage?: unknown }).searchPage;
+      if (typeof page === "number" && Number.isInteger(page) && page >= 1 && perCompany > page) {
+        issues.push(error(`${file}:peoplePerCompany`, `peoplePerCompany is ${perCompany}, more than the page of ${page} the people source declared: one search per company holds only up to that page (decision 0103)`));
+      }
+    }
+  }
+
   // Each declared version's secret, from the variable its label names
   // (decisions 0058, 0063). A wrong value is refused wherever it is: it
   // would fail open in silence. An unset one is refused only where it is

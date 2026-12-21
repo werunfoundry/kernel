@@ -126,8 +126,20 @@ describe("probe", () => {
 });
 
 describe("peopleAt", () => {
+  it("refuses a dry run, calling nobody — a rehearsal does not search (0103)", async () => {
+    const r = await adapter().peopleAt({ company: attested }, ctx(true));
+    assert.ok(!r.ok && r.error.code === "invalid" && /does not search/.test(r.error.message), JSON.stringify(r));
+    assert.equal(seen.length, 0);
+  });
+
+  it("declares the page and the unit cost of one search (0103)", () => {
+    const a = adapter();
+    assert.equal(a.searchPage, 10);
+    assert.deepEqual(a.searchCost, { amount: 1, unit: "credits" });
+  });
+
   it("refuses a company known only by its domain, calling nobody — finding one from a domain would be a guess", async () => {
-    const r = await adapter().peopleAt({ company: company({ kind: "domain", value: "example.com" }) }, ctx());
+    const r = await adapter().peopleAt({ company: company({ kind: "domain", value: "example.com" }) }, ctx(false));
     // The reason, not only the code: another refusal (a malformed id) must
     // not be what stops it.
     assert.ok(!r.ok && r.error.code === "invalid" && /would mean guessing the company/.test(r.error.message), JSON.stringify(r));
@@ -135,7 +147,7 @@ describe("peopleAt", () => {
   });
 
   it("ignores a company id on another network", async () => {
-    const r = await adapter().peopleAt({ company: company({ kind: "social_company_id", network: "net_b", value: "4242" }) }, ctx());
+    const r = await adapter().peopleAt({ company: company({ kind: "social_company_id", network: "net_b", value: "4242" }) }, ctx(false));
     assert.ok(!r.ok && r.error.code === "invalid", JSON.stringify(r));
   });
 
@@ -145,7 +157,7 @@ describe("peopleAt", () => {
       { linkedin_profile_handle: "no-id", full_name: "No Id" },
     ];
     state.next = `${baseUrl}/actions/linkedin-search-company-employees/run/live?cursor=abc`;
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(r.ok, JSON.stringify(r));
     if (!r.ok) return;
     assert.deepEqual(r.value.items, [
@@ -166,22 +178,23 @@ describe("peopleAt", () => {
       linkedin_company_id: 4242,
     });
     assert.equal((seen[0]?.body as { identity_mode: string }).identity_mode, "auto");
+    assert.deepEqual(r.value.cost, { amount: 2, unit: "credits" });
   });
 
   it("calls an empty page 'could not tell', never 'nobody' — it may be throttling", async () => {
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "unavailable" && r.error.retryable, JSON.stringify(r));
   });
 
   it("calls a page of people none of whom it can identify 'could not tell' too", async () => {
     state.employees = [{ full_name: "No Id" }];
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "unavailable", JSON.stringify(r));
   });
 
   it("runs as the identities the binding names, when it names them", async () => {
     state.employees = [{ linkedin_profile_id: 1 }];
-    await adapter({ identityIds: "11111111-1111-4111-8111-111111111111" }).peopleAt({ company: attested }, ctx());
+    await adapter({ identityIds: "11111111-1111-4111-8111-111111111111" }).peopleAt({ company: attested }, ctx(false));
     assert.deepEqual((seen[0]?.body as { identity_ids: string[] }).identity_ids, ["11111111-1111-4111-8111-111111111111"]);
   });
 });
@@ -189,19 +202,19 @@ describe("peopleAt", () => {
 describe("errors", () => {
   it("424: the identity running the action failed — could not look, not an answer", async () => {
     state.forceStatus = 424;
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "unavailable" && !r.error.retryable, JSON.stringify(r));
   });
 
   it("402: no credits left", async () => {
     state.forceStatus = 402;
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "unauthorized", JSON.stringify(r));
   });
 
   it("429: rate limited, with the wait it states", async () => {
     state.forceStatus = 429;
-    const r = await adapter().peopleAt({ company: attested }, ctx());
+    const r = await adapter().peopleAt({ company: attested }, ctx(false));
     assert.ok(!r.ok && r.error.code === "rate_limited" && r.error.retryAfterMs === 12_000, JSON.stringify(r));
   });
 });

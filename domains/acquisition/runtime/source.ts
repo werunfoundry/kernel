@@ -3,20 +3,21 @@
  *
  * From the target list's companies to people worth contacting, with their
  * keys, recorded — and everyone excluded on the way, with why. It enrols
- * nobody and writes nothing to a provider; the paid step is completion.
+ * nobody and writes nothing to a provider. Finding people and completing
+ * them both spend (0103). A rehearsal does not call the people source.
  *
  * In this order, because each step is what decides whether the next one is
  * paid for:
  *
  * 1. **Protection**, read whole and fresh (0019). Unreadable stops the run.
- * 2. **The company pass**, before anything is spent, and only as far as the
+ * 2. **The company pass**, before any search credit is spent, and only as far as the
  *    run needs (decision 0043): candidates are read in batches of twenty,
  *    skipping what a previous live run already examined; a protected
  *    company, or one the CRM already knows, is excluded, and its people are
  *    never looked up. The pass stops once enough companies survive for
  *    `maxPeople` at `peoplePerCompany`, with a margin, or when the candidates
  *    run out, and says which. A CRM that cannot answer stops the run here —
- *    before any money is spent, not halfway through.
+ *    before any search credit is spent, not halfway through.
  * 3. **People**, from the people source, up to the run's ceiling.
  * 4. **Completion**, through the enrichment sources in sequence (0030). Each
  *    person completed counts against `maxPeople`, which is required: a paid
@@ -47,7 +48,8 @@
  *
  * **A find stops before completion** (decision 0100). Steps 1 to 3 run as
  * above, the free exclusions too; each person past them is written `found`,
- * not completed, and a live find makes a working set of them. The cursor
+ * not completed, and a live find makes a working set of them. Finding still
+ * spends (0103). The cursor
  * advances all the same: examining is a fact. `completeWorkingSet` is the
  * second half: it pays for the members still included, and runs steps 4 to
  * 6 on them, without the company pass, the cursor or the target list's
@@ -121,6 +123,12 @@ export interface SourceRequest {
    * check (a terminal complete names its own --max-people).
    */
   completeCeiling?: number;
+  /**
+   * The host's find ceiling (0103): billed search results, each search
+   * rounded up to the page the adapter declared. A live run without it
+   * refuses. The call cannot raise it. A rehearsal does not need it.
+   */
+  findCeiling?: number;
 }
 
 export interface Looked {
@@ -176,8 +184,19 @@ export interface SourceReport {
   peopleTaken: number;
   /** People at least one enrichment source was asked about: each one could be paid for. */
   completions: number;
-  /** What completion cost in all, per provider and unit. */
+  /** What finding and completion cost in all, per provider and unit (0103). */
   spent: { provider: string; amount: number; unit: string }[];
+  /** What finding billed, as the people source counted it (0103). */
+  findCost: number;
+  /**
+   * What a rehearsal would ask of the people source, without searching
+   * (0103). Absent on a live run.
+   */
+  rehearsal?: {
+    companies: string[];
+    billedResults: number;
+    cost: { amount: number; unit: string };
+  };
   /**
    * What the company pass spared, by not looking at excluded companies'
    * people: one search each, and at most `peoplePerCompany` completions each.
@@ -304,6 +323,8 @@ export function sourcingRunSummary(report: SourceReport): RunSummary {
     peopleSearches: report.peopleSearches,
     peopleTaken: report.peopleTaken,
     completions: report.completions,
+    ...(report.findCost > 0 ? { findCost: report.findCost } : {}),
+    ...(report.rehearsal ? { billedResults: report.rehearsal.billedResults, rehearsalCost: report.rehearsal.cost.amount } : {}),
   };
 }
 
@@ -401,6 +422,7 @@ export function emptyReport(runId: string, dryRun: boolean): SourceReport {
     peopleTaken: 0,
     completions: 0,
     spent: [],
+    findCost: 0,
     avoidedByCompanyPass: { companies: 0, peopleSearches: 0, completionsAtMost: 0 },
     avoidedBeforeCompletion: 0,
     spentOnExcludedPeople: [],
@@ -685,7 +707,35 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
   if (!Number.isInteger(request.maxPeople) || request.maxPeople < 1) throw new Error("maxPeople must be a positive whole number: there is no default number of paid lookups");
   if (request.want.length === 0) throw new Error("want must name at least one key kind a kept person must have");
   if (!(request.protectedMaxAgeMinutes > 0)) throw new Error("protectedMaxAgeMinutes must be a positive number of minutes");
-  const perCompany = request.peoplePerCompany ?? 5;
+  if (!Number.isInteger(people.searchPage) || people.searchPage < 1) {
+    throw new Error("the people source declares no search page: a rehearsal cannot price a search, and a live run cannot bound one (0103)");
+  }
+  if (typeof people.searchCost?.amount !== "number" || people.searchCost.amount < 0 || !people.searchCost.unit) {
+    throw new Error("the people source declares no search cost: a rehearsal cannot price a search (0103)");
+  }
+  // Asking for fewer than the declared page still bills the page (0103).
+  // Asking for more would paginate or truncate, and the planned bill
+  // would no longer be one search per company.
+  const perCompany = request.peoplePerCompany ?? people.searchPage;
+  if (!Number.isInteger(perCompany) || perCompany < 1) {
+    throw new Refused("peoplePerCompany must be a positive whole number");
+  }
+  if (perCompany > people.searchPage) {
+    throw new Refused(
+      `peoplePerCompany is ${perCompany}, more than the page of ${people.searchPage} the people source declared: one search per company holds only up to that page (0103)`,
+    );
+  }
+  const ceiling = request.findCeiling;
+  if (!request.dryRun) {
+    if (ceiling === undefined) throw new Refused("the instance names no findCeiling");
+    if (!Number.isInteger(ceiling) || ceiling < 1) throw new Refused("findCeiling must be a positive whole number of billed results");
+    const asked = companiesWanted(request.maxPeople, perCompany) * people.searchPage;
+    if (asked > ceiling) {
+      throw new Refused(
+        `${asked} billed results planned from what the run asks, more than the host ceiling of ${ceiling}; the run refuses whole`,
+      );
+    }
+  }
   // A find names its set before a run is opened, and a key already taken is
   // refused then, live or dry: the rehearsal says so too (0100).
   const find = request.find ? { ...request.find, key: request.find.key.trim(), ...(request.find.predicate ? { predicate: predicateOf(request.find.predicate) } : {}) } : undefined;
@@ -793,16 +843,37 @@ export async function source(deps: SourceDeps, request: SourceRequest): Promise<
 
     /* 3–6. People, completion, the person pass, recording ------------------ */
 
+    // A rehearsal prices the searches and does not make them (0103).
+    if (request.dryRun) {
+      const billedResults = kept.length * people.searchPage;
+      report.rehearsal = {
+        companies: kept.map(({ company }) => company.domain ?? company.name ?? "a company with no domain"),
+        billedResults,
+        cost: { amount: billedResults * people.searchCost.amount, unit: people.searchCost.unit },
+      };
+    } else {
+      const billedResults = kept.length * people.searchPage;
+      if (billedResults > ceiling!) {
+        throw new Refused(
+          `${billedResults} billed results planned for the ${kept.length} companies the pass kept, more than the host ceiling of ${ceiling}; the run refuses whole`,
+        );
+      }
+    }
+
     const pass: PersonPass = { deps, ctx, want: request.want, dryRun: request.dryRun, sources, crm, protection, report, note, allCosts, excludedCosts };
     let budget = request.maxPeople;
     const seen = new Set<string>();
-    for (const { company, identity: companyIdentity } of kept) {
+    for (const { company, identity: companyIdentity } of request.dryRun ? [] : kept) {
       if (budget <= 0) {
         await note({ pass: "company", outcome: "not_reached", company, detail: `the run's ceiling of ${request.maxPeople} people was reached first` }, subjectOfCompany(company));
         continue;
       }
       const page = await people.peopleAt({ company: companyIdentity, limit: perCompany }, ctx);
       report.peopleSearches++;
+      if (page.ok && page.value.cost) {
+        allCosts.push({ provider: people.provider, cost: page.value.cost });
+        report.findCost += page.value.cost.amount;
+      }
       if (!page.ok) {
         await note({ pass: "company", outcome: "unreachable", company, detail: `its people could not be looked up: ${page.error.code}: ${page.error.message}` }, subjectOfCompany(company));
         continue;

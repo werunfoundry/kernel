@@ -232,6 +232,23 @@ export interface InstanceManifest {
 
   /** What a surface may do that it otherwise may not (decision 0100). */
   surface?: SurfaceAllowance;
+
+  /**
+   * The most billed search results a live sourcing run may ask (0103).
+   * Named by the instance, never by the call. Left out, a live find, a
+   * live full pass refuse, including one recorded as `--scheduled`.
+   */
+  findCeiling?: number;
+
+  /**
+   * How many people a sourcing run looks up at each company. Named by the
+   * instance so that it equals the page the people-source adapter declared:
+   * asking for fewer still bills the page. It cannot exceed that page:
+   * boot refuses otherwise (0103). Left out, the run takes that declared
+   * page. A call may still name `--per-company`, and cannot exceed the
+   * page either.
+   */
+  peoplePerCompany?: number;
 }
 
 export interface SurfaceAllowance {

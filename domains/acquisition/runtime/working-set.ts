@@ -368,6 +368,31 @@ export async function applyPredicate(
 }
 
 /**
+ * Why a seal found nobody. The query joins a recorded person, so an empty
+ * result can mean any of the conditions it asked — name the first one that
+ * failed, in the order the seal needs them (0100): included, answered by a
+ * completion, recorded as a person, not yet sealed.
+ */
+async function whyNoneCanSeal(db: Database, set: { id: string; key: string }): Promise<string> {
+  const rows = await db
+    .select({
+      status: workingSetMember.status,
+      completedRunId: workingSetMember.completedRunId,
+      personId: workingSetMember.personId,
+      sealedInListId: workingSetMember.sealedInListId,
+    })
+    .from(workingSetMember)
+    .where(eq(workingSetMember.workingSetId, set.id));
+  const included = rows.filter((m) => m.status === "included");
+  if (included.length === 0) return `no member of working set ${set.key} is included`;
+  const completed = included.filter((m) => m.completedRunId);
+  if (completed.length === 0) return `no included member of working set ${set.key} was answered for by a completion`;
+  const recorded = completed.filter((m) => m.personId);
+  if (recorded.length === 0) return `no included member of working set ${set.key} was recorded as a person`;
+  return `every recorded member of working set ${set.key} is already sealed`;
+}
+
+/**
  * What a seal from the set would hold: the included members a completion
  * recorded, none named by a sealed list yet. The query kept beside the list
  * says where they came from (0037): the set's key, the predicates applied,
@@ -382,7 +407,7 @@ export async function selectFromWorkingSet(db: Database, key: string): Promise<S
     .innerJoin(sourcingResult, eq(sourcingResult.id, workingSetMember.sourcingResultId))
     .where(and(eq(workingSetMember.workingSetId, set.id), eq(workingSetMember.status, "included"), isNotNull(workingSetMember.personId), isNull(workingSetMember.sealedInListId)))
     .orderBy(...asFound);
-  if (included.length === 0) throw new Refused(`no member of working set ${set.key} is included, recorded by a completion, and not yet sealed`);
+  if (included.length === 0) throw new Refused(await whyNoneCanSeal(db, set));
   const setAsideRows = await db
     .select({ member: workingSetMember.id, reason: workingSetMember.reason })
     .from(workingSetMember)

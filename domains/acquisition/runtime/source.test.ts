@@ -1286,8 +1286,33 @@ describe("a list from a working set (decision 0100)", { skip: base ? false : "TE
     assert.equal(second.members, 1);
     assert.deepEqual((await listOf("first"))?.people, [await personId("ada@open.example.com")]);
     assert.deepEqual((await listOf("second"))?.people, [await personId("bo@open.example.com")]);
-    await assert.rejects(constituteFromWorkingSet(db, { key: "q3", listKey: "third", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /no member of working set q3 is included, recorded by a completion, and not yet sealed/.test(e.message));
+    await assert.rejects(constituteFromWorkingSet(db, { key: "q3", listKey: "third", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /every recorded member of working set q3 is already sealed/.test(e.message));
     assert.equal(await listOf("third"), undefined);
+  });
+
+  it("refuses a seal when a completion answered for every included member and recorded none as a person", async () => {
+    world.people.set("open.example.com", [
+      { id: "101", handle: "ada", name: "Ada", title: "Head of Sales", email: "ada@elsewhere.example.net" },
+      { id: "102", handle: "bo", name: "Bo", title: "Head of Product", email: "bo@elsewhere.example.net" },
+    ]);
+    await run({ find: { key: "q3" } });
+    await complete();
+    const members = (await client.query("select status, completed_run_id is not null as completed, person_id is not null as recorded, sealed_in_list_id is not null as sealed from acquisition.working_set_member")).rows as {
+      status: string;
+      completed: boolean;
+      recorded: boolean;
+      sealed: boolean;
+    }[];
+    assert.deepEqual(
+      members.map((m) => [m.status, m.completed, m.recorded, m.sealed]),
+      [
+        ["included", true, false, false],
+        ["included", true, false, false],
+      ],
+      "the three conditions the old refusal named all hold; personId is what is missing",
+    );
+    await assert.rejects(constituteFromWorkingSet(db, { key: "q3", listKey: "october", by: "an operator", trigger: "cli" }), (e: Error) => e instanceof Refused && /no included member of working set q3 was recorded as a person/.test(e.message));
+    assert.equal(await listOf("october"), undefined);
   });
 
   it("refuses a list key already taken, and leaves the members unsealed", async () => {

@@ -167,6 +167,10 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
     provider: "edges",
     // What `complete` can attest beyond the profile's own keys (0030).
     finds: ["email"],
+    // The live company-employees search bills one credit per result; its
+    // page is read-only, defined by the endpoint (0103).
+    searchPage: 10,
+    searchCost: { amount: 1, unit: "credits" },
 
     /** `GET /workspaces`: authenticated, and it spends no credit. */
     async probe(ctx): Promise<CallResult<void>> {
@@ -175,6 +179,9 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
     },
 
     async peopleAt({ company, limit, cursor, params }, ctx): Promise<CallResult<PeoplePage>> {
+      if (ctx.dryRun) {
+        return fail("invalid", "a rehearsal does not search: peopleAt is not called on a dry run (0103)");
+      }
       if (company.subject !== "company") return fail("invalid", "peopleAt takes a company");
       const companyId = key(company, "social_company_id");
       if (!companyId) {
@@ -207,7 +214,8 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
       if (items.length === 0) {
         return fail("unavailable", "an empty page from this provider may be throttling, so it cannot say there is nobody", true, { retryAfterMs: 60_000 });
       }
-      return { ok: true, value: { items, ...(r.value.next ? { nextCursor: r.value.next } : {}), asOf: new Date().toISOString() } };
+      // Billed per result returned, including those the slice drops (0103).
+      return { ok: true, value: { items, ...(r.value.next ? { nextCursor: r.value.next } : {}), asOf: new Date().toISOString(), cost: { amount: raw.length, unit: "credits" } } };
     },
 
     async complete({ identity }, ctx): Promise<CallResult<Completion>> {

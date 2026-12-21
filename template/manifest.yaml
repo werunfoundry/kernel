@@ -93,6 +93,17 @@ truthsDir: truths
 # surface:
 #   completeCeiling: <a whole number>
 
+# The most billed search results a live sourcing run may ask (decision
+# 0103). Each search counts as the page the people-source adapter
+# declared. A call cannot raise it, and a terminal is held to it. Left
+# out, a live find and a live full pass refuse, including --scheduled.
+findCeiling: 1000
+
+# How many people a sourcing run looks up at each company. It equals the
+# page the people-source adapter declared: asking for fewer still bills
+# the page. The template sandbox declares 25.
+peoplePerCompany: 25
+
 # The register's versions (decisions 0052, 0058, 0063). An erasure keeps the
 # objection of a person who objected as one keyed fingerprint per key, under
 # a secret the instance holds. A secret is generated, never shipped, so this

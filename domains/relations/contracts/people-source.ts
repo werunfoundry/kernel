@@ -23,6 +23,8 @@
 import type { CallContext, CallResult, Contract } from "@werunfoundry/core/contracts/types";
 import type { Identity } from "@werunfoundry/core/identity";
 
+import type { Cost } from "./enrichment";
+
 /** A person the provider attests works at the company asked about. */
 export interface FoundPerson {
   /** Subject `person`, with at least one key the provider attests. */
@@ -38,9 +40,24 @@ export interface PeoplePage {
   nextCursor?: string;
   /** When the provider's data is from, as it says — not when we asked. */
   asOf: string;
+  /**
+   * What the search billed, as the provider counts it. Absent when the
+   * provider does not say, never zero for "unknown" (0103).
+   */
+  cost?: Cost;
 }
 
 export interface PeopleSource extends Contract {
+  /**
+   * The most results one search bills (0103). Read after compose, never
+   * asked: a rehearsal prices a search from this, without calling `peopleAt`.
+   */
+  readonly searchPage: number;
+  /**
+   * What one billed result costs. A source that bills nothing declares
+   * `{ amount: 0, unit: "credits" }`.
+   */
+  readonly searchCost: Cost;
   /**
    * The people at one company, a page at a time. `company` is an identity of
    * subject `company`; an adapter that recognises none of its keys refuses

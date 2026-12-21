@@ -12,6 +12,10 @@
 >
 > Completed by [0046](0046-the-addressing-domain-is-acquisition.md): the domain
 > called `gtm` here is `acquisition`; read `gtm.x` as `acquisition.x`.
+>
+> Superseded in part by [0103](0103-finding-spends-a-rehearsal-does-not-and-the-host-names-the-bound.md):
+> finding people is a paid step. The company pass still runs before
+> any search credit is spent.
 
 Completes [0019](0019-the-enrolment-path.md), which read the people at each
 company inside the enrolment path, and [0030](0030-sources-in-sequence-by-what-they-find.md),

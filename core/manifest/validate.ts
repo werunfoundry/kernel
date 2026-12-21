@@ -182,6 +182,8 @@ export const instanceManifestSchema = z.object({
     .object({ completeCeiling: z.number().int("a whole number").min(1, "at least 1: to spend nothing, leave it out").optional() })
     .strict()
     .optional(),
+  findCeiling: z.number().int("a whole number").min(1, "at least 1: to search nothing, leave it out").optional(),
+  peoplePerCompany: z.number().int("a whole number").min(1, "at least 1").optional(),
 });
 
 export const truthDocSchema = z.object({

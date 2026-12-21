@@ -3,15 +3,20 @@
  * kernel-source — the sourcing path (decision 0031), run from an instance's
  * root, usually as `pnpm source -- --max-age 60 --max-people 10 --want email`.
  *
- * A dry run unless `--live` is given. A dry run submits no paid completion
- * and records nobody; a live run pays for completions — at most
- * `--max-people` of them — and records the people it keeps. It enrols
- * nobody, in either mode.
+ * A dry run unless `--live` is given. A dry run does not call the people
+ * source, submits no paid completion, and records nobody; it announces the
+ * companies it would examine, the billed results, and the search cost (0103).
+ * The target-list reads of that rehearsal still bill the warehouse. A
+ * live run pays for searches and completions — at most `--max-people`
+ * people — and records the people it keeps. It enrols nobody, in either
+ * mode.
  *
  *   --max-age <min>       how old the protected set may be; required
  *   --max-people <n>      the most people completed, and so paid for; required
  *   --want <kind>         a key kind a kept person must have; repeatable; default email
- *   --per-company <n>     how many people to look up at each company; default 5
+ *   --per-company <n>     how many people to look up at each company; default
+ *                         the page the people-source adapter declared; cannot
+ *                         exceed that page (0103)
  *   --limit <n>           how many candidate companies to read
  *   --live                actually pay for completions and record people
  *   --scheduled           record the run as the schedule's (`cron` / `system`);
@@ -19,8 +24,9 @@
  *
  * A find, then its completion (decisions 0100, 0101):
  *
- *   --find <set>          stop after the free exclusions: pay for nothing, and,
- *                         live, make working set <set> of everyone found
+ *   --find <set>          stop after the free exclusions: pay for the search,
+ *                         not for completion, and live, make working set
+ *                         <set> of everyone found
  *   --description "<what>"        what the set is for
  *   --title-contains <text>       a predicate applied at the door: who does
  *   --company-domain-is <domain>  not meet it is in the set, set aside
@@ -123,6 +129,8 @@ async function main(): Promise<number> {
     }
     const deps = { db: connection.db, registry: booted.registry, identity: booted.identity, fingerprints: booted.fingerprints };
     const hostCeiling = booted.manifest.surface?.completeCeiling;
+    const findCeiling = booted.manifest.findCeiling;
+    const hostPerCompany = booted.manifest.peoplePerCompany;
     const common = {
       maxPeople,
       want: values("want").length ? values("want") : ["email"],
@@ -175,8 +183,9 @@ async function main(): Promise<number> {
           : await source(deps, {
             ...common,
             ...(typeof hostCeiling === "number" ? { completeCeiling: hostCeiling } : {}),
+            ...(typeof findCeiling === "number" ? { findCeiling } : {}),
             ...(limit > 0 ? { query: { limit } } : {}),
-            ...(perCompany > 0 ? { peoplePerCompany: perCompany } : {}),
+            ...(perCompany > 0 ? { peoplePerCompany: perCompany } : typeof hostPerCompany === "number" ? { peoplePerCompany: hostPerCompany } : {}),
             ...(findKey
               ? {
                   find: {
@@ -241,7 +250,13 @@ async function main(): Promise<number> {
       const a = report.avoidedByCompanyPass;
       console.log(`    spared: ${a.peopleSearches} people searches, and at most ${a.completionsAtMost} completions`);
       list("not reached, the ceiling came first", by("company", "not_reached"));
-      console.log(`  people searches: ${report.peopleSearches}; people taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+      if (report.rehearsal) {
+        const r = report.rehearsal;
+        console.log(`  rehearsal, people source not called: ${r.companies.length} companies, ${r.billedResults} billed results, ${r.cost.amount} ${r.cost.unit}`);
+        if (peopleDetail) for (const domain of r.companies) console.log(`      - ${domain}`);
+      } else {
+        console.log(`  people searches: ${report.peopleSearches}; people taken: ${report.peopleTaken} of at most ${maxPeople}; sent to an enrichment source: ${report.completions}`);
+      }
     }
     // A protected person is excluded before paying when an address the
     // people source gave is protected, after completion when one it added is.

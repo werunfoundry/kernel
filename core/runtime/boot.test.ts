@@ -430,7 +430,7 @@ describe("booting an instance", () => {
     const r = await boot({ root, env: ENV });
     assert.equal(r.ok, true, JSON.stringify(r.issues));
     if (!r.ok) return;
-    assert.deepEqual([...r.identity.kinds.keys()].sort(), ["domain", "email", "phone", "social_company_id", "social_profile_handle", "social_profile_id"]);
+    assert.deepEqual([...r.identity.kinds.keys()].sort(), ["domain", "email", "phone", "social_company_id", "social_profile_handle", "social_profile_id", "social_profile_ref"]);
     assert.deepEqual([...r.identity.subjects].sort(), ["company", "person"]);
     assert.deepEqual([...r.identity.networks], ["net_a"]);
   });
@@ -480,7 +480,7 @@ describe("booting an instance", () => {
         "  - { contract: people_source, adapter: ./adapters/people.mjs, env: [] }",
         "peoplePerCompany: 10",
       ]),
-      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' } });\n",
+      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' }, resolveCost: { amount: 0, unit: 'credits' } });\n",
     }, ["relations"]);
     const r = await boot({ root, env: ENV });
     assert.equal(r.ok, true, JSON.stringify(r.issues));
@@ -494,7 +494,7 @@ describe("booting an instance", () => {
         "  - { contract: people_source, adapter: ./adapters/people.mjs, env: [] }",
         "peoplePerCompany: 25",
       ]),
-      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' } });\n",
+      "adapters/people.mjs": "export default () => ({ provider: 'fixture', searchPage: 10, searchCost: { amount: 1, unit: 'credits' }, resolveCost: { amount: 0, unit: 'credits' } });\n",
     }, ["relations"]);
     const r = await boot({ root, env: ENV });
     assert.equal(r.ok, false);

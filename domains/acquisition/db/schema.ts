@@ -906,6 +906,65 @@ export const workingSetJob = acquisition.table(
 );
 
 /**
+ * The handle submit resolved for a member (decision 0104). One row per
+ * member. Written and committed as soon as the resolution returns, before
+ * the enrichment POST: a kill after that write leaves the handle, and a
+ * later submit does not resolve that member again.
+ *
+ * `handle` is what the source returned. Null with `refused` set means the
+ * identifier no longer resolved: submit does not try again, and does not
+ * search again. The find's observation is not rewritten.
+ */
+export const workingSetResolution = acquisition.table(
+  "working_set_resolution",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    /** Cascade: a resolution row is part of its set. */
+    workingSetId: uuid("working_set_id")
+      .notNull()
+      .references(() => workingSet.id, { onDelete: "cascade" }),
+
+    /** Restrict: the member the handle was resolved for is the evidence. */
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => workingSetMember.id, { onDelete: "restrict" }),
+
+    /** The handle the source returned. Null when the resolution refused. */
+    handle: text("handle"),
+
+    /**
+     * Why the identifier did not resolve. Null when a handle was written.
+     * A second submit reads this and does not resolve again (0104).
+     */
+    refused: text("refused"),
+
+    /** Doctrine 5: the run that last wrote this row. */
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+    runId: uuid("run_id").references(() => run.id, { onDelete: "set null" }),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    /**
+     * A member is resolved once: submit replayed keeps the first row, and
+     * the next POST reads `workingSetResolutionOf(memberId)`.
+     */
+    uniqueIndex("working_set_resolution_member_uidx").on(t.memberId),
+
+    /** `resolutionsOf(workingSetId)` — submit reads a set's committed handles. */
+    index("working_set_resolution_set_idx").on(t.workingSetId),
+
+    check(
+      "working_set_resolution_handle_xor_refused",
+      sql`(${t.handle} is not null and ${t.refused} is null) or (${t.handle} is null and ${t.refused} is not null)`,
+    ),
+  ],
+);
+
+/**
  * The spend open on a working set (decision 0101). Inserted when submit
  * opens, deleted when that run closes. A second submit of the same set
  * hits the unique key and is refused, naming the run that holds it.

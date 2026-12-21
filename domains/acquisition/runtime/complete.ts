@@ -1,11 +1,14 @@
 /**
  * acquisition/runtime — completing a working set by submitting, then
- * collecting (decision 0101).
+ * collecting (decisions 0101, 0104).
  *
  * Submit posts one job per member still to ask, writes the ledger, and
- * returns. Collect reads each recorded job and writes what came back.
- * Neither waits on the source. A second submit sees only the members with
- * no identifier, and returns how many are still left to submit.
+ * returns. When the find wrote no handle, submit first resolves it and
+ * commits that handle per member, before the POST. Collect reads each
+ * recorded job and writes what came back. Neither waits on the enrichment
+ * source. A second submit sees only the members with no identifier, skips
+ * handles already committed, and returns how many are still left to submit
+ * and how many of those still need a resolution.
  */
 
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
@@ -16,9 +19,10 @@ import { abandonRun, openRun, type ActorKind, type Database, type OpenRun, type 
 import type { Crm } from "@werunfoundry/relations/contracts/crm";
 import type { Completion, Enrichment, EnrichmentSource, SequenceResult } from "@werunfoundry/relations/contracts/enrichment";
 import { acceptCompletion } from "@werunfoundry/relations/contracts/enrichment";
+import type { PeopleSource } from "@werunfoundry/relations/contracts/people-source";
 
 import type { TargetCompany, TargetList } from "../contracts/target-list.js";
-import { workingSetJob, workingSetMember, workingSetSpend } from "../db/schema.js";
+import { workingSetJob, workingSetMember, workingSetResolution, workingSetSpend } from "../db/schema.js";
 import type { Protection } from "./protection.js";
 import {
   close,
@@ -48,15 +52,23 @@ const COLLECT = "acquisition.working_set.collect";
 const ADOPT = "acquisition.working_set.adopt";
 
 type JobRow = typeof workingSetJob.$inferSelect;
+type ResolutionRow = typeof workingSetResolution.$inferSelect;
+
+const HANDLE = "social_profile_handle";
 
 function bound(deps: SourceDeps) {
   const targets = deps.registry.get(SOURCING_CONTRACTS.targetList) as TargetList | undefined;
   const crm = deps.registry.get(SOURCING_CONTRACTS.crm) as Crm | undefined;
+  const people = deps.registry.get(SOURCING_CONTRACTS.peopleSource) as PeopleSource | undefined;
   const sources = deps.registry.sequence<Enrichment>(SOURCING_CONTRACTS.enrichment);
   if (!targets) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.targetList}": protection is read from it`);
   if (!crm) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.crm}": the CRM is an exclusion source, and completing without it would keep people it knows`);
+  if (!people) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.peopleSource}": submit resolves a handle the find did not write`);
   if (sources.length === 0) throw new Error(`no adapter is bound to "${SOURCING_CONTRACTS.enrichment}"`);
-  return { targets, crm, sources };
+  if (typeof people.resolveCost?.amount !== "number" || people.resolveCost.amount < 0 || !people.resolveCost.unit) {
+    throw new Error("the people source declares no resolution cost: a rehearsal of submit cannot price a resolution (0104)");
+  }
+  return { targets, crm, sources, people };
 }
 
 function checkRequest(request: CompleteRequest) {
@@ -67,6 +79,21 @@ function checkRequest(request: CompleteRequest) {
 
 async function jobsOf(db: Database, setId: string): Promise<JobRow[]> {
   return db.select().from(workingSetJob).where(eq(workingSetJob.workingSetId, setId));
+}
+
+async function resolutionsOf(db: Database, setId: string): Promise<ResolutionRow[]> {
+  return db.select().from(workingSetResolution).where(eq(workingSetResolution.workingSetId, setId));
+}
+
+const handleOf = (identity: Identity) => identity.keys.find((k) => k.kind === HANDLE);
+
+function withHandle(identity: Identity, handle: string): Identity {
+  if (handleOf(identity)) return identity;
+  const network = identity.keys.find((k) => k.network)?.network;
+  return {
+    ...identity,
+    keys: [...identity.keys, { kind: HANDLE, value: handle, ...(network ? { network } : {}) }],
+  };
 }
 
 const bySource = (a: JobRow, b: JobRow) => a.sourceIndex - b.sourceIndex;
@@ -106,14 +133,35 @@ async function toSubmit(db: Database, setId: string, sources: readonly Enrichmen
   });
 }
 
-async function remainingToSubmit(
+/**
+ * How many members a later submit would still POST, and how many of those
+ * still need a paid resolution. A handle already committed is not resolved
+ * again (0104). A refused resolution is not submitted.
+ */
+async function remainingCounts(
   db: Database,
   setId: string,
   sources: readonly EnrichmentSource[],
   vocabulary: SourceDeps["identity"],
   want: string[],
-): Promise<number> {
-  return (await toSubmit(db, setId, sources, vocabulary, want)).length;
+): Promise<{ remainingToSubmit: number; remainingToResolve: number }> {
+  const pending = await toSubmit(db, setId, sources, vocabulary, want);
+  const jobs = await jobsOf(db, setId);
+  const resolutions = await resolutionsOf(db, setId);
+  const byMember = new Map(resolutions.map((r) => [r.memberId, r]));
+  let remainingToSubmit = 0;
+  let remainingToResolve = 0;
+  for (const m of pending) {
+    const row = byMember.get(m.memberId);
+    if (row?.refused) continue;
+    remainingToSubmit++;
+    if (!m.person) continue;
+    const prior = jobs.filter((j) => j.memberId === m.memberId);
+    const identity = identityAfter(normalizeIdentity(m.person, vocabulary), prior, vocabulary);
+    if (handleOf(identity) || row?.handle) continue;
+    remainingToResolve++;
+  }
+  return { remainingToSubmit, remainingToResolve };
 }
 
 async function pendingCollect(db: Database, setId: string): Promise<number> {
@@ -168,6 +216,36 @@ async function writeAsked(
   return id;
 }
 
+/**
+ * The resolved handle, committed alone, before the enrichment POST (0104).
+ * Nothing else shares this transaction. A kill after this write leaves the
+ * handle; a later submit does not resolve that member again.
+ */
+async function writeResolution(
+  db: Database,
+  row: {
+    workingSetId: string;
+    memberId: string;
+    handle?: string;
+    refused?: string;
+    actorType: ActorKind;
+    actorId: string | null;
+    runId: string;
+  },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.insert(workingSetResolution).values({
+      workingSetId: row.workingSetId,
+      memberId: row.memberId,
+      ...(row.handle ? { handle: row.handle } : {}),
+      ...(row.refused ? { refused: row.refused } : {}),
+      actorType: row.actorType,
+      actorId: row.actorId,
+      runId: row.runId,
+    });
+  });
+}
+
 function sequenceOf(
   provider: string,
   asked: string[],
@@ -219,14 +297,15 @@ function total(costs: { provider: string; cost: { amount: number; unit: string }
  */
 export async function submitWorkingSet(deps: SourceDeps, request: CompleteRequest): Promise<SourceReport> {
   const now = deps.now ?? (() => new Date());
-  const { targets, sources } = bound(deps);
+  const { targets, sources, people } = bound(deps);
   checkRequest(request);
   const key = request.key.trim();
   const set = await readWorkingSet(deps.db, key);
   if (!set) throw new Refused(`no working set ${key} is on record`);
   const held = await openSpend(deps.db, set.id);
   if (held) throw new Refused(`a spend is already open on working set ${key}: run ${held.runId}`);
-  const pending = await toSubmit(deps.db, set.id, sources, deps.identity, request.want);
+  const refused = new Set((await resolutionsOf(deps.db, set.id)).filter((r) => r.refused).map((r) => r.memberId));
+  const pending = (await toSubmit(deps.db, set.id, sources, deps.identity, request.want)).filter((m) => !refused.has(m.memberId));
   if (pending.length === 0) throw new Refused(`no member of working set ${key} is left to submit`);
   if (pending.length > request.maxPeople) {
     throw new Refused(`${pending.length} members of working set ${key} are left to submit, more than the ${request.maxPeople} this submit may pay for; nothing was submitted`);
@@ -249,8 +328,11 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
   }
   const report = emptyReport(open.id, request.dryRun);
   const note = noter(deps.db, open.id, report);
+  const resolutionCosts: { provider: string; cost: { amount: number; unit: string } }[] = [];
   let hitsOf: Protection["hits"] | undefined;
   let submitted = 0;
+  let resolved = 0;
+  let wouldResolve = 0;
 
   const answeredFor = async (memberId: string) => {
     if (request.dryRun) return;
@@ -270,6 +352,8 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
     const protection = await protectionFor(deps, targets, request.protectedMaxAgeMinutes, now, report, open.context);
     hitsOf = protection.hits;
     const jobs = await jobsOf(deps.db, set.id);
+    const resolutions = await resolutionsOf(deps.db, set.id);
+    const resolvedBy = new Map(resolutions.map((r) => [r.memberId, r]));
     for (const m of pending) {
       const company = { ...(m.company as Omit<TargetCompany, "attributes">), attributes: {} } as TargetCompany;
       const display = m.display ?? undefined;
@@ -317,11 +401,84 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
       }
       const asked = missing.filter((kind) => source.finds.includes(kind));
 
+      // A handle the find wrote, or one already committed, is not resolved
+      // again. A dry submit resolves nothing and announces what it would.
+      let asking = identity;
+      const already = handleOf(asking);
+      const heldHandle = resolvedBy.get(m.memberId)?.handle;
+      if (!already && heldHandle) asking = withHandle(asking, heldHandle);
+      if (!handleOf(asking)) {
+        if (request.dryRun) {
+          wouldResolve++;
+        } else {
+          if (!people.resolveHandle) {
+            throw new Stop("the people source cannot resolve a handle the find did not write");
+          }
+          const got = await people.resolveHandle({ identity: asking }, open.context);
+          if (!got.ok) {
+            if (got.error.retryable) {
+              throw new Stop(`resolution stopped at ${people.provider}: ${got.error.code}: ${got.error.message}`);
+            }
+            const why = `the identifier no longer resolves: ${got.error.code}: ${got.error.message}`;
+            await writeResolution(deps.db, {
+              workingSetId: set.id,
+              memberId: m.memberId,
+              refused: why,
+              actorType: request.actor.type,
+              actorId: request.actor.id ?? null,
+              runId: open.id,
+            });
+            await note({ pass: "person", outcome: "unreachable", company, person: found, ...(display ? { display } : {}), detail: why }, m.subject);
+            continue;
+          }
+          const handle = got.value.handle.trim();
+          if (!handle) {
+            const why = "the identifier no longer resolves: the source returned no handle";
+            await writeResolution(deps.db, {
+              workingSetId: set.id,
+              memberId: m.memberId,
+              refused: why,
+              actorType: request.actor.type,
+              actorId: request.actor.id ?? null,
+              runId: open.id,
+            });
+            await note({ pass: "person", outcome: "unreachable", company, person: found, ...(display ? { display } : {}), detail: why }, m.subject);
+            continue;
+          }
+          // Committed before the POST, in its own transaction (0104).
+          await writeResolution(deps.db, {
+            workingSetId: set.id,
+            memberId: m.memberId,
+            handle,
+            actorType: request.actor.type,
+            actorId: request.actor.id ?? null,
+            runId: open.id,
+          });
+          asking = withHandle(asking, handle);
+          resolved++;
+          const cost = got.value.cost ?? people.resolveCost;
+          if (cost.amount > 0) resolutionCosts.push({ provider: people.provider, cost });
+        }
+      }
+
       if (request.dryRun) {
-        const simulated = await source.adapter.submit({ identity, want: asked }, open.context);
-        if (!simulated.ok) throw new Stop(`enrichment stopped at ${source.provider}: ${simulated.error.code}: ${simulated.error.message}`);
+        // Enrichment is asked by the handle. A dry submit that would resolve
+        // does not call it: the handle is not held yet, and a rehearsal
+        // resolves nothing (0104).
+        if (handleOf(asking)) {
+          const simulated = await source.adapter.submit({ identity: asking, want: asked }, open.context);
+          if (!simulated.ok) throw new Stop(`enrichment stopped at ${source.provider}: ${simulated.error.code}: ${simulated.error.message}`);
+        }
+        const resolving = !already && !heldHandle ? `; would resolve the handle at ${people.resolveCost.amount} ${people.resolveCost.unit}` : "";
         await note(
-          { pass: "person", outcome: "simulated", company, person: found, ...(display ? { display } : {}), detail: "a dry run: the paid submission was not made, and nothing after it was decided" },
+          {
+            pass: "person",
+            outcome: "simulated",
+            company,
+            person: found,
+            ...(display ? { display } : {}),
+            detail: `a dry run: the paid submission was not made, and nothing after it was decided${resolving}`,
+          },
           m.subject,
         );
         continue;
@@ -336,7 +493,7 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
         actorId: request.actor.id ?? null,
         runId: open.id,
       });
-      const posted = await source.adapter.submit({ identity, want: asked }, open.context);
+      const posted = await source.adapter.submit({ identity: asking, want: asked }, open.context);
       report.completions++;
       if (!posted.ok) {
         await deps.db.update(workingSetJob).set({ idMissing: true, updatedAt: new Date() }).where(eq(workingSetJob.id, rowId));
@@ -360,25 +517,38 @@ export async function submitWorkingSet(deps: SourceDeps, request: CompleteReques
         .where(eq(workingSetJob.id, rowId));
       submitted++;
     }
+    const left = await remainingCounts(deps.db, set.id, sources, deps.identity, request.want);
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
       submitted,
-      remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
+      remainingToSubmit: left.remainingToSubmit,
+      remainingToResolve: left.remainingToResolve,
       pendingCollect: await pendingCollect(deps.db, set.id),
+      ...(request.dryRun
+        ? {
+            wouldResolve,
+            resolutionCost: { amount: wouldResolve * people.resolveCost.amount, unit: people.resolveCost.unit },
+          }
+        : { resolved }),
     };
+    report.spent = total(resolutionCosts);
   } catch (thrown) {
     if (!request.dryRun) await releaseSpend(deps.db, set.id, open.id).catch(() => {});
     if (!(thrown instanceof Stop) && !(thrown instanceof Refused)) return fell(open, deps, report, thrown);
     report.stoppedBy = thrown.message;
     report.status = "failed";
+    const left = await remainingCounts(deps.db, set.id, sources, deps.identity, request.want);
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
       submitted,
-      remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
+      remainingToSubmit: left.remainingToSubmit,
+      remainingToResolve: left.remainingToResolve,
       pendingCollect: await pendingCollect(deps.db, set.id),
+      ...(request.dryRun ? {} : { resolved }),
     };
+    report.spent = total(resolutionCosts);
   }
   if (!request.dryRun) await releaseSpend(deps.db, set.id, open.id).catch(() => {});
   report.protectionHits = hitsOf?.() ?? [];
@@ -493,11 +663,13 @@ export async function collectWorkingSet(deps: SourceDeps, request: CompleteReque
       }
       if (!request.dryRun) await deps.db.update(workingSetJob).set({ collectedRunId: open.id, updatedAt: new Date() }).where(eq(workingSetJob.id, job.id));
     }
+    const left = await remainingCounts(deps.db, set.id, sources, deps.identity, request.want);
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
       collected,
-      remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
+      remainingToSubmit: left.remainingToSubmit,
+      remainingToResolve: left.remainingToResolve,
       pendingCollect: await pendingCollect(deps.db, set.id),
     };
     report.spent = total(allCosts);
@@ -506,11 +678,13 @@ export async function collectWorkingSet(deps: SourceDeps, request: CompleteReque
     if (!(thrown instanceof Stop)) return fell(open, deps, report, thrown);
     report.stoppedBy = thrown.message;
     report.status = report.looked.some((l) => l.outcome === "kept") ? "partial" : "failed";
+    const left = await remainingCounts(deps.db, set.id, sources, deps.identity, request.want);
     report.workingSet = {
       key,
       ...(await membersCount(deps.db, set.id)),
       collected,
-      remainingToSubmit: await remainingToSubmit(deps.db, set.id, sources, deps.identity, request.want),
+      remainingToSubmit: left.remainingToSubmit,
+      remainingToResolve: left.remainingToResolve,
       pendingCollect: await pendingCollect(deps.db, set.id),
     };
     report.spent = total(allCosts);

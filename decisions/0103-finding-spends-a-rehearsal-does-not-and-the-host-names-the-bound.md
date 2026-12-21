@@ -1,5 +1,10 @@
 # 0103 — Finding spends, a rehearsal does not search, and the host names the bound
 
+> Completed by [0104](0104-completion-resolves-the-handle-the-find-did-not-write.md):
+> `spent` names resolution apart from find and completion. A rehearsal
+> of submit announces the resolutions it would make. The planned bill
+> of a find stays one search per company.
+
 Supersedes in part [0031](0031-the-sourcing-path-and-the-crm-as-exclusion.md):
 0031, *Decided*, "its only paid step is completion." Finding people is a
 paid step. The company pass still runs before any search credit is spent.

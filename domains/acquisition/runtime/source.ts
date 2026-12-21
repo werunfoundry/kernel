@@ -194,7 +194,7 @@ export interface SourceReport {
   peopleTaken: number;
   /** People at least one enrichment source was asked about: each one could be paid for. */
   completions: number;
-  /** What finding and completion cost in all, per provider and unit (0103). */
+  /** What finding, resolution and completion cost in all, per provider and unit (0103, 0104). */
   spent: { provider: string; amount: number; unit: string }[];
   /** What finding billed, as the people source counted it (0103). */
   findCost: number;
@@ -237,7 +237,15 @@ export interface SourceReport {
     submitted?: number;
     collected?: number;
     remainingToSubmit?: number;
+    /** Members still to submit whose handle is not yet committed (0104). */
+    remainingToResolve?: number;
     pendingCollect?: number;
+    /** Handles this submit resolved and committed. Absent on a dry run. */
+    resolved?: number;
+    /** Handles a dry submit would resolve. Absent on a live run. */
+    wouldResolve?: number;
+    /** What those resolutions would cost. Absent on a live run. */
+    resolutionCost?: { amount: number; unit: string };
   };
   /** Whether the run row was closed with this outcome. */
   recorded: boolean;
@@ -336,6 +344,8 @@ export function sourcingRunSummary(report: SourceReport): RunSummary {
     completions: report.completions,
     ...(report.findCost > 0 ? { findCost: report.findCost } : {}),
     ...(report.rehearsal ? { billedResults: report.rehearsal.billedResults, rehearsalCost: report.rehearsal.cost.amount } : {}),
+    ...(typeof report.workingSet?.resolved === "number" ? { resolved: report.workingSet.resolved } : {}),
+    ...(typeof report.workingSet?.wouldResolve === "number" ? { wouldResolve: report.workingSet.wouldResolve } : {}),
   };
 }
 

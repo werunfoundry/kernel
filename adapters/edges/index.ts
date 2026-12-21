@@ -18,7 +18,7 @@
  * Read in Edges' published documentation and OpenAPI document, not inferred.
  * Edges runs actions on a social network through identities — accounts
  * connected to the workspace — and this adapter only uses the synchronous
- * (`live`) form of two of them.
+ * (`live`) form of three of them.
  *
  * What it does, and what it deliberately does not:
  *
@@ -35,7 +35,10 @@
  *   network withheld, and is returned as an error, never as an empty result.
  * - **People come back with the keys the network attests**: the profile's
  *   numeric id (immutable, `social_profile_id`) and its handle (mutable,
- *   `social_profile_handle`). Never an address.
+ *   `social_profile_handle`). When the find wrote no handle, it writes the
+ *   ref completion will resolve (`social_profile_ref`). Never an address.
+ * - **`resolveHandle` turns that ref into a handle**, one credit, and only
+ *   when submit asks. A rehearsal does not call it.
  * - **`complete` finds an address only where the network shows one.** It
  *   reads a profile's contact details, which the network shows only to
  *   accounts it lets see them — in practice, direct connections — within
@@ -58,9 +61,15 @@ import type { FoundPerson, PeoplePage, PeopleSource } from "@werunfoundry/relati
 interface Employee {
   linkedin_profile_id?: number;
   linkedin_profile_handle?: string;
+  sales_navigator_profile_id?: string;
   full_name?: string;
   job_title?: string;
   current_title?: string;
+}
+
+interface ResolvedHandle {
+  linkedin_profile_handle?: string;
+  linkedin_profile_id?: number;
 }
 
 interface Contact {
@@ -158,9 +167,13 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
 
   const key = (identity: Identity, kind: string) => identity.keys.find((k) => k.kind === kind && k.network === network)?.value.trim();
 
-  const keysOf = (p: { linkedin_profile_id?: number; linkedin_profile_handle?: string }): IdentityKey[] => [
+  const keysOf = (p: { linkedin_profile_id?: number; linkedin_profile_handle?: string; sales_navigator_profile_id?: string }): IdentityKey[] => [
     ...(p.linkedin_profile_id !== undefined ? [{ kind: "social_profile_id", network, value: String(p.linkedin_profile_id) }] : []),
     ...(p.linkedin_profile_handle ? [{ kind: "social_profile_handle", network, value: p.linkedin_profile_handle }] : []),
+    // Written only when the find attested it and wrote no handle (0104).
+    ...(!p.linkedin_profile_handle && p.sales_navigator_profile_id
+      ? [{ kind: "social_profile_ref", network, value: p.sales_navigator_profile_id }]
+      : []),
   ];
 
   return {
@@ -171,6 +184,9 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
     // page is read-only, defined by the endpoint (0103).
     searchPage: 10,
     searchCost: { amount: 1, unit: "credits" },
+    // One credit per handle resolved. The find bound today writes the
+    // handle, so submit does not call this until a find writes the ref.
+    resolveCost: { amount: 1, unit: "credits" },
 
     /** `GET /workspaces`: authenticated, and it spends no credit. */
     async probe(ctx): Promise<CallResult<void>> {
@@ -216,6 +232,22 @@ const factory: AdapterFactory<PeopleSource & Enrichment> = ({ options, env }) =>
       }
       // Billed per result returned, including those the slice drops (0103).
       return { ok: true, value: { items, ...(r.value.next ? { nextCursor: r.value.next } : {}), asOf: new Date().toISOString(), cost: { amount: raw.length, unit: "credits" } } };
+    },
+
+    async resolveHandle({ identity }, ctx): Promise<CallResult<{ handle: string; cost?: { amount: number; unit: string } }>> {
+      if (ctx.dryRun) return fail("invalid", "a rehearsal does not resolve: resolveHandle is not called on a dry run (0104)");
+      if (identity.subject !== "person") return fail("invalid", "this adapter resolves people only");
+      const ref = key(identity, "social_profile_ref");
+      if (!ref) return fail("invalid", `resolving needs the person's ${network} profile ref the find wrote`);
+      const input = /^https?:\/\//.test(ref) ? { sales_navigator_profile_url: ref } : { sales_navigator_profile_id: ref };
+      const r = await call<ResolvedHandle>("POST", "/actions/linkedin-extract-linkedin-profile-handle/run/live", ctx, {
+        input,
+        ...runAs,
+      });
+      if (!r.ok) return r;
+      const handle = r.value.body?.linkedin_profile_handle?.trim();
+      if (!handle) return fail("not_found", "the identifier no longer resolves: the source returned no handle");
+      return { ok: true, value: { handle, cost: { amount: 1, unit: "credits" } } };
     },
 
     async complete({ identity }, ctx): Promise<CallResult<Completion>> {

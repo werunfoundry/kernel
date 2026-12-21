@@ -451,11 +451,11 @@ describe("the company pass, in one read of the CRM", { skip: base ? false : "TES
     const r = await run();
     assert.equal(r.status, "succeeded", r.stoppedBy);
     assert.deepEqual(world.crmBatches, [["open.example.com", "known.example.com"]]);
+    assert.equal(r.companyPass.skippedAsDuplicate, 1);
     assert.deepEqual(r.looked.filter((l) => l.pass === "company").map((l) => [l.outcome, l.company.domain ?? l.company.name]), [
       ["protected", "customer.example.org"],
       ["unreachable", "No Domain"],
       ["known_to_crm", "known.example.com"],
-      ["known_to_crm", "https://www.Known.example.com/about"],
     ]);
     assert.deepEqual(world.searched, ["open.example.com"]);
   });
@@ -682,7 +682,7 @@ describe("the company pass asks only what the run needs (decision 0043)", { skip
   it("stops after the batch in which enough companies survived", async () => {
     world.candidates = open(60);
     const r = await run({ maxPeople: 2, peoplePerCompany: 1 });
-    assert.deepEqual(r.companyPass, { wanted: 3, survived: 20, examined: 20, skippedAsExamined: 0, exhausted: false });
+    assert.deepEqual(r.companyPass, { wanted: 3, survived: 20, examined: 20, skippedAsExamined: 0, skippedAsDuplicate: 0, exhausted: false });
     assert.equal(asked().length, 20);
   });
 
@@ -697,7 +697,7 @@ describe("the company pass asks only what the run needs (decision 0043)", { skip
     world.candidates = open(5);
     for (const c of open(4)) world.crmCompanies.add(c.domain);
     const r = await run({ maxPeople: 2, peoplePerCompany: 1 });
-    assert.deepEqual(r.companyPass, { wanted: 3, survived: 1, examined: 5, skippedAsExamined: 0, exhausted: true });
+    assert.deepEqual(r.companyPass, { wanted: 3, survived: 1, examined: 5, skippedAsExamined: 0, skippedAsDuplicate: 0, exhausted: true });
     assert.deepEqual(world.searched, ["c4.example.com"]);
     assert.equal(r.status, "succeeded");
   });
@@ -754,6 +754,41 @@ describe("the company pass asks only what the run needs (decision 0043)", { skip
     assert.match(r.stoppedBy ?? "", /gave no answer for c25\.example\.com/);
     assert.deepEqual(world.crmBatches.length, 2);
     assert.deepEqual(await outcomes(r.runId), []);
+  });
+
+  it("takes one host once, even when two rows spell it differently", async () => {
+    // Fixture isolates the host skip: both rows would survive protection and
+    // the CRM, and a raw-string compare would keep both.
+    world.candidates = [
+      { domain: "open.example.com", attributes: {} },
+      { domain: "http://WWW.Open.example.com/about", attributes: {} },
+      { domain: "other.example.com", attributes: {} },
+    ];
+    world.people = new Map([
+      ["open.example.com", [{ id: "401", handle: "ada", name: "Ada", email: "ada@open.example.com" }]],
+      ["other.example.com", [{ id: "402", handle: "bo", name: "Bo", email: "bo@other.example.com" }]],
+    ]);
+    const r = await run({ maxPeople: 10, peoplePerCompany: 1 });
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.deepEqual(r.companyPass, { wanted: 13, survived: 2, examined: 2, skippedAsExamined: 0, skippedAsDuplicate: 1, exhausted: true });
+    assert.deepEqual(world.searched, ["open.example.com", "other.example.com"]);
+    assert.equal(r.peopleSearches, 2);
+  });
+
+  it("prices a rehearsal from the hosts kept, not from the duplicate rows", async () => {
+    world.candidates = [
+      { domain: "open.example.com", attributes: {} },
+      { domain: "http://WWW.Open.example.com/about", attributes: {} },
+    ];
+    const r = await run({ dryRun: true });
+    assert.equal(r.status, "succeeded", r.stoppedBy);
+    assert.deepEqual(world.searched, []);
+    assert.equal(r.companyPass.skippedAsDuplicate, 1);
+    assert.deepEqual(r.rehearsal, {
+      companies: ["open.example.com"],
+      billedResults: 10,
+      cost: { amount: 10, unit: "credits" },
+    });
   });
 });
 

@@ -447,15 +447,18 @@ try {
     expect(absent?.state === "enrolled" && absent?.way_out === "absent" && /the sandbox refuses/.test(absent?.way_out_why ?? ""), `the enrolment records ${JSON.stringify(absent)}`);
 
     // The one act that cannot be undone, on what the runs above really wrote:
-    // Ada sourced, kept, listed and enrolled (0040, 0049).
+    // Ada sourced, kept, listed and enrolled (0040, 0049). A rehearsal no
+    // longer names her (0103): the live run records her, and a skip still
+    // names her by keys alone.
     step("an erasure: planned, refused without a terminal, done at one, the runs' history kept naming nobody");
     const [{ id: adaId }] = (await client.query("select id from relations.person where lower(email) = 'ada@open.example.com'")).rows;
     const naming = async () => (await client.query("select count(*)::int as n from acquisition.sourcing_result where person::text ilike '%ada@open.example.com%' or person_id = $1", [adaId])).rows[0].n;
     const results = await count("acquisition.sourcing_result");
-    expect((await naming()) > 1, "the sourcing runs above left fewer than two rows naming Ada: nothing would be reached by keys");
+    expect((await naming()) === 1, `the live sourcing run left ${await naming()} rows naming Ada`);
     const erasePlan = await bin("kernel-erase", ["--person", adaId, "--plan"]);
     show(erasePlan);
-    expect(erasePlan.status === 0 && /sourcing_result: \d+ rows \(\d+ by keys\) — anonymise/.test(erasePlan.stdout), "kernel-erase --plan did not show the rows reached by keys");
+    expect(erasePlan.status === 0 && /sourcing_result: 1 row — anonymise/.test(erasePlan.stdout), "kernel-erase --plan did not show Ada's sourcing row");
+    expect(/enrolment_skip: \d+ rows? \(\d+ by keys\) — anonymise/.test(erasePlan.stdout), "kernel-erase --plan did not show the skip reached by keys");
     expect(/Not reached by this command \(decision 0049\)/.test(erasePlan.stdout) && /opt-out survives only as fingerprints in the register \(decision 0052\), one per key the erasure gathered: the one reader \(decision 0055\) finds the person objecting/.test(erasePlan.stdout), "kernel-erase --plan did not say what it does not reach");
     // Decision 0062: the plan says what the erasure would write in the register, under either answer.
     const wouldKeep = Number(erasePlan.stdout.match(/during erasure, relations: (\d+) entries it would write in the register, one per key, if the request includes not being contacted/)?.[1] ?? -1);

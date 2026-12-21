@@ -40,7 +40,7 @@ import { enrol } from "@werunfoundry/acquisition/runtime/enrol";
 import { constituteSelection, existingList, selectFromRun } from "@werunfoundry/acquisition/runtime/list";
 import { draftFromList } from "@werunfoundry/acquisition/runtime/send";
 import { abandonOrphanRun, adoptWorkingSetJob, collectWorkingSet, submitWorkingSet } from "@werunfoundry/acquisition/runtime/complete";
-import { completeWorkingSet, source } from "@werunfoundry/acquisition/runtime/source";
+import { completeWorkingSet, lookedOf, source } from "@werunfoundry/acquisition/runtime/source";
 import { applyPredicate, constituteFromWorkingSet, listWorkingSets, membersOf, Refused, setAside } from "@werunfoundry/acquisition/runtime/working-set";
 import { experiment, experimentStatus, run } from "@werunfoundry/core/db/schema";
 import type { IdentityVocabulary } from "@werunfoundry/core/identity";
@@ -309,6 +309,15 @@ export const routes: { method: string; path: string; handler: Handler }[] = [
       if (!r) return { status: 404, body: { refused: "no such run" } };
       const { id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary } = r;
       return { status: 200, body: { id, processKey, status, actorType, actorId, actorLabel, dryRun, startedAt, finishedAt, error, summary } };
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/runs/{id}/looked",
+    handler: async ({ db }, { params }) => {
+      const looked = await lookedOf(db, uuid(params.id, "the run id"));
+      if (!looked) return { status: 404, body: { refused: "no such run" } };
+      return { status: 200, body: { looked } };
     },
   },
   {

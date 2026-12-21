@@ -172,7 +172,23 @@
           "companyName": { "type": ["string", "null"] },
           "completedRunId": { "type": ["string", "null"], "format": "uuid" },
           "personId": { "type": ["string", "null"], "format": "uuid" },
-          "sealedInListId": { "type": ["string", "null"], "format": "uuid" }
+          "sealedInListId": { "type": ["string", "null"], "format": "uuid" },
+          "completionOutcome": { "type": ["string", "null"], "description": "What the completion that answered for this member concluded. Null until one did." },
+          "completionDetail": { "type": ["string", "null"], "description": "Why, in the words the completion recorded." }
+        }
+      },
+      "Looked": {
+        "type": "object",
+        "required": ["pass", "outcome", "detail"],
+        "description": "What a run did with one company or person: the outcome and the reason. Not the person's keys.",
+        "properties": {
+          "pass": { "type": "string", "enum": ["company", "person"] },
+          "outcome": { "type": "string" },
+          "detail": { "type": "string" },
+          "fullName": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "companyDomain": { "type": ["string", "null"] },
+          "companyName": { "type": ["string", "null"] }
         }
       }
     }
@@ -207,6 +223,18 @@
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
         "responses": {
           "200": { "description": "The run.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Run" } } } },
+          "401": { "description": "No token, or not the instance's." },
+          "404": { "description": "No such run." }
+        }
+      }
+    },
+    "/v1/runs/{id}/looked": {
+      "get": {
+        "operationId": "listRunLooked",
+        "summary": "What one run looked at, oldest first, at most 100: pass, outcome, the reason, the name and title shown, the company. Not the person's keys.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "The rows.", "content": { "application/json": { "schema": { "type": "object", "properties": { "looked": { "type": "array", "items": { "$ref": "#/components/schemas/Looked" } } } } } } },
           "401": { "description": "No token, or not the instance's." },
           "404": { "description": "No such run." }
         }

@@ -15,6 +15,7 @@
  */
 
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { hostOf } from "@werunfoundry/core/identity";
 import type { Identity } from "@werunfoundry/core/identity";
@@ -231,6 +232,9 @@ export interface MemberRead {
   completedRunId: string | null;
   personId: string | null;
   sealedInListId: string | null;
+  /** What the completion that answered for this member concluded, and why. Null until one did. */
+  completionOutcome: string | null;
+  completionDetail: string | null;
 }
 
 /**
@@ -241,6 +245,9 @@ export interface MemberRead {
 export async function membersOf(db: Database, key: string): Promise<MemberRead[] | undefined> {
   const set = await readWorkingSet(db, key);
   if (!set) return undefined;
+  // The find row is `found`; the reason a completion excluded someone lives
+  // on the collect run, same subject, which `completedRunId` names.
+  const completion = alias(sourcingResult, "completion");
   const rows = await db
     .select({
       id: workingSetMember.id,
@@ -251,9 +258,12 @@ export async function membersOf(db: Database, key: string): Promise<MemberRead[]
       completedRunId: workingSetMember.completedRunId,
       personId: workingSetMember.personId,
       sealedInListId: workingSetMember.sealedInListId,
+      completionOutcome: completion.outcome,
+      completionDetail: completion.detail,
     })
     .from(workingSetMember)
     .innerJoin(sourcingResult, eq(sourcingResult.id, workingSetMember.sourcingResultId))
+    .leftJoin(completion, and(eq(completion.runId, workingSetMember.completedRunId), eq(completion.subject, sourcingResult.subject)))
     .where(eq(workingSetMember.workingSetId, set.id))
     .orderBy(...asFound)
     .limit(100);

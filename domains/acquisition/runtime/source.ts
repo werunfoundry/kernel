@@ -57,7 +57,7 @@
 
 import { createHash } from "node:crypto";
 
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 
 import type { CallContext } from "@werunfoundry/core/contracts/types";
 import { run as runTable } from "@werunfoundry/core/db/schema";
@@ -305,6 +305,42 @@ export function sourcingRunSummary(report: SourceReport): RunSummary {
     peopleTaken: report.peopleTaken,
     completions: report.completions,
   };
+}
+
+/**
+ * What a run looked at, without the keys (0031). `get_run` already returns
+ * the counts; this is the reason each exclusion carries. At most 100, in
+ * the order the run wrote them. Absent when the run is not there.
+ */
+export interface LookedRead {
+  pass: string;
+  outcome: string;
+  detail: string;
+  fullName: string | null;
+  title: string | null;
+  companyDomain: string | null;
+  companyName: string | null;
+}
+
+export async function lookedOf(db: Database, runId: string): Promise<LookedRead[] | undefined> {
+  const [row] = await db.select({ id: runTable.id }).from(runTable).where(eq(runTable.id, runId));
+  if (!row) return undefined;
+  const rows = await db
+    .select({
+      pass: sourcingResult.pass,
+      outcome: sourcingResult.outcome,
+      detail: sourcingResult.detail,
+      display: sourcingResult.display,
+      company: sourcingResult.company,
+    })
+    .from(sourcingResult)
+    .where(eq(sourcingResult.runId, runId))
+    .orderBy(asc(sourcingResult.createdAt), asc(sourcingResult.id))
+    .limit(100);
+  return rows.map(({ display, company, ...l }) => {
+    const c = company as { domain?: string; name?: string };
+    return { ...l, fullName: display?.fullName ?? null, title: display?.title ?? null, companyDomain: c.domain ?? null, companyName: c.name ?? null };
+  });
 }
 
 /**
